@@ -1,4 +1,4 @@
-"""Plan mode tools: enter_plan_mode, exit_plan_mode."""
+"""Plan mode transition tools: enter_plan_mode, exit_plan_mode."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from .core import Tool, ToolContext
 
 
 def enter_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Switch the active permission mode to ``plan`` (read-only until approval)."""
     state = ctx.state
     if state is None:
         return "error: no runtime state"
@@ -21,11 +22,12 @@ def enter_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def exit_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Confirm plan approval after the tool execution layer approves the plan summary."""
     return "Plan approved. Write tools are now enabled."
 
 
 def tools() -> list[Tool]:
-    """Registration metadata for this module's tools -- kept next to the implementation."""
+    """Return plan mode Tool definitions."""
     return [
         Tool(
             name="enter_plan_mode",

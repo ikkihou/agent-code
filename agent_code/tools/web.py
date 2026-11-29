@@ -1,4 +1,4 @@
-"""Web tools: web_search, web_fetch."""
+"""Web tools with SSRF protection: web_fetch, web_search."""
 
 from __future__ import annotations
 
@@ -12,8 +12,6 @@ from urllib.parse import parse_qs, unquote, urlparse
 import html2text
 import httpx
 
-from ..bash_runner import run_sync
-from ..bg_manager import start_background
 from ..fs_safety import truncate_output
 from .core import Tool, ToolContext
 
@@ -25,12 +23,8 @@ WEB_FETCH_TIMEOUT_S = 30.0
 WEB_SEARCH_TIMEOUT_S = 15.0
 DNS_TIMEOUT_S = 3.0
 
-# Hostnames we never resolve/fetch, regardless of what DNS says. ``localhost`` has no
-# dot so the dot check below already rejects it, but keep it here for clarity.
-_BLOCKED_HOSTNAMES = frozenset({"localhost", "metadata.google.internal"})
+_BLOCKED_HOSTNAMES: frozenset[str] = frozenset({"localhost", "metadata.google.internal"})
 
-# Private / loopback / link-local / unique-local ranges. 169.254.0.0/16 includes the
-# cloud metadata endpoint 169.254.169.254.
 _BLOCKED_NETWORKS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
@@ -44,31 +38,26 @@ _BLOCKED_NETWORKS = (
 
 
 def _is_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    # Normalize IPv4-mapped IPv6 (::ffff:127.0.0.1) back to IPv4 first, otherwise every
-    # mapped form of the private ranges slips past the IPv4 network checks.
+    """Return True if ``address`` (including IPv4-mapped IPv6) falls in a private/loopback range."""
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
     return any(address in network for network in _BLOCKED_NETWORKS)
 
 
 def _resolve_host(host: str) -> list[str]:
-    """Resolve a hostname to its address list, bounded by a short timeout.
-
-    ``socket.getaddrinfo`` is a blocking libc call that ignores socket timeouts, so the
-    lookup runs on a daemon thread and the caller waits at most ``DNS_TIMEOUT_S``.
-    """
+    """Resolve ``host`` via ``socket.getaddrinfo`` on a daemon thread bounded by ``DNS_TIMEOUT_S``."""
     addresses: list[str] = []
     errors: list[BaseException] = []
 
-    def _lookup() -> None:
+    def lookup() -> None:
         try:
             infos = socket.getaddrinfo(host, None)
-        except Exception as exc:  # surface any lookup failure as a clear ValueError
+        except Exception as exc:
             errors.append(exc)
             return
         addresses.extend(str(info[4][0]) for info in infos)
 
-    thread = threading.Thread(target=_lookup, daemon=True)
+    thread = threading.Thread(target=lookup, daemon=True)
     thread.start()
     thread.join(timeout=DNS_TIMEOUT_S)
     if thread.is_alive():
@@ -79,8 +68,7 @@ def _resolve_host(host: str) -> list[str]:
 
 
 def _validate_url(url: str) -> None:
-    # URL validation is web_fetch's first gate: every failure happens before httpx
-    # actually sends a request.
+    """Validate URL syntax and block private, loopback, or internal addresses (SSRF guard)."""
     if len(url) > WEB_URL_MAX_LENGTH:
         raise ValueError(f"url too long: {len(url)} > {WEB_URL_MAX_LENGTH}")
     parsed = urlparse(url)
@@ -91,7 +79,6 @@ def _validate_url(url: str) -> None:
     if not parsed.hostname or "." not in parsed.hostname:
         raise ValueError(f"invalid hostname: {parsed.hostname}")
 
-    # SSRF guard: never reach loopback/private/link-local/unique-local addresses.
     host = parsed.hostname.rstrip(".").lower()
     if host in _BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
         raise ValueError(f"blocked host: {host}")
@@ -111,14 +98,16 @@ def _validate_url(url: str) -> None:
 
 
 def _html_to_markdown(html: str) -> str:
+    """Convert raw HTML into unwrapped Markdown text."""
     converter = html2text.HTML2Text()
-    converter.body_width = 0  # Disable hard wrapping, keep longer paragraphs in context.
+    converter.body_width = 0
     converter.ignore_images = True
     converter.ignore_emphasis = False
     return converter.handle(html).strip()
 
 
 def web_fetch(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Fetch an HTTP(S) URL and return its content as Markdown or plain text."""
     url = args.get("url", "")
     if not url:
         return "error: missing required argument 'url'"
@@ -150,8 +139,7 @@ def web_fetch(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _unwrap_ddg_url(href: str) -> str:
-    # DuckDuckGo's HTML endpoint returns hrefs like /l/?uddg=ENCODED_URL&rut=...
-    # Extract the real target URL so the model sees the final landing address.
+    """Extract the target URL from a DuckDuckGo ``/l/?uddg=...`` redirect link."""
     if "/l/" not in href:
         return href
     if href.startswith("//"):
@@ -167,9 +155,7 @@ def _unwrap_ddg_url(href: str) -> str:
 
 
 def _duckduckgo_search(query: str, max_results: int) -> list[dict[str, str]]:
-    # DuckDuckGo has no official API. The HTML endpoint is the teaching-grade
-    # fallback; switch to an API-key provider such as Tavily/Serper/Brave for
-    # reliability.
+    """Query DuckDuckGo's HTML endpoint and return ``[{"title": ..., "url": ...}]``."""
     headers = {"User-Agent": WEB_USER_AGENT}
     with httpx.Client(timeout=WEB_SEARCH_TIMEOUT_S, follow_redirects=True) as client:
         resp = client.get(
@@ -196,6 +182,7 @@ def _duckduckgo_search(query: str, max_results: int) -> list[dict[str, str]]:
 
 
 def web_search(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Search the web via DuckDuckGo and format the top results."""
     query = args.get("query", "")
     if not query:
         return "error: missing required argument 'query'"
@@ -211,6 +198,7 @@ def web_search(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def tools() -> list[Tool]:
+    """Return web Tool definitions."""
     return [
         Tool(
             name="web_fetch",

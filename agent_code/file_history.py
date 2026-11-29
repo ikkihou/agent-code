@@ -1,3 +1,5 @@
+"""Pre-edit file backups and restoration under ``.agent/history/``."""
+
 from __future__ import annotations
 
 import shutil
@@ -5,36 +7,32 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+def _history_dir(cwd: Path, rel_path: Path) -> Path:
+    """Return the backup directory for a relative file path."""
+    return cwd / ".agent" / "history" / rel_path
+
+
 def backup(cwd: Path, path: Path, old_content: str) -> Path | None:
-    """Back up the pre-write content of a file to .agent/history/<rel>/<ts>."""
+    """Write ``old_content`` to a timestamped backup under ``.agent/history/<rel_path>/``."""
     try:
         rel = path.resolve().relative_to(cwd.resolve())
     except ValueError:
         return None
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%f")[:-3] + "Z"
-    backup_dir = cwd / ".agent" / "history" / rel
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%f")[:-3] + "Z"
+    backup_dir = _history_dir(cwd, rel)
     backup_dir.mkdir(parents=True, exist_ok=True)
-    backup_path = backup_dir / ts
+    backup_path = backup_dir / timestamp
 
     try:
         backup_path.write_text(old_content, encoding="utf-8")
     except OSError:
         return None
-
     return backup_path
 
 
-def _history_dir(cwd: Path, rel_path: Path) -> Path:
-    return cwd / ".agent" / "history" / rel_path
-
-
 def latest_backup(cwd: Path, rel_path: Path) -> Path | None:
-    """Return the newest backup for ``rel_path`` (relative to cwd), or None.
-
-    Backup filenames are fixed-width UTC timestamps (``YYYYMMDDTHHMMSS.mmmZ``), so the
-    lexicographic maximum is also the newest.
-    """
+    """Return the most recent backup file for ``rel_path``, or None if none exists."""
     backup_dir = _history_dir(cwd, rel_path)
     if not backup_dir.is_dir():
         return None
@@ -45,10 +43,7 @@ def latest_backup(cwd: Path, rel_path: Path) -> Path | None:
 
 
 def restore(cwd: Path, rel_path: Path) -> Path | None:
-    """Restore the newest backup of ``rel_path`` over the file; return the backup path.
-
-    Returns None when there is no backup (or the target would escape cwd).
-    """
+    """Overwrite ``rel_path`` with its latest backup and return the backup path."""
     backup_path = latest_backup(cwd, rel_path)
     if backup_path is None:
         return None

@@ -1,27 +1,26 @@
-"""Process/shell tools: bash, git_status, git_diff."""
+"""Shell and Git inspection tools: bash, git_status, git_diff."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from ..bash_runner import run_sync as _bash_run_sync
+from ..bash_runner import run_sync
 from ..bg_manager import start_background
 from .core import Tool, ToolContext
 
 
 def _git_status(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Thin wrapper over git status -- read-only, allowed by default."""
-    return _bash_run_sync("git status", ctx.cwd, timeout=10)
+    """Run ``git status`` in ``ctx.cwd``."""
+    return run_sync("git status", ctx.cwd, timeout=10)
 
 
 def _git_diff(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Thin wrapper over git diff -- read-only, allowed by default."""
-    return _bash_run_sync("git diff", ctx.cwd, timeout=10)
+    """Run ``git diff`` in ``ctx.cwd``."""
+    return run_sync("git diff", ctx.cwd, timeout=10)
 
 
 def bash(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Run a shell command. Upfront validation and user confirmation happen in
-    agent.py's intercept block."""
+    """Execute a shell command synchronously or in the background."""
     command = args.get("command", "")
     if not command:
         return "error: missing required argument 'command'"
@@ -38,11 +37,11 @@ def bash(args: dict[str, Any], ctx: ToolContext) -> str:
             f"{result['message']}"
         )
 
-    return _bash_run_sync(command, ctx.cwd, timeout=timeout)
+    return run_sync(command, ctx.cwd, timeout=timeout)
 
 
 def tools() -> list[Tool]:
-    """Registration metadata for this module's tools -- kept next to the implementation."""
+    """Return shell and Git Tool definitions."""
     return [
         Tool(
             name="git_status",

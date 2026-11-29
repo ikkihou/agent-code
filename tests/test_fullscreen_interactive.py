@@ -29,10 +29,11 @@ from agent_code.ui.completer import SlashCompleter
 from agent_code.ui.events import event_to_chunks, render_user_prompt
 from agent_code.ui.live import LiveArea, cap_preview_lines
 from agent_code.ui.prompts import (
-    prompt_for_request,
-    prompt_options,
-    render_prompt_request,
+    build_prompt_options,
+    format_prompt_preview,
+    format_prompt_question,
 )
+from agent_code.ui.textfit import fit_width
 from agent_code.ui.transcript import (
     ThinkingItem,
     ToolCallItem,
@@ -747,13 +748,11 @@ def test_commit_renders_at_the_passed_width() -> None:
 
 def test_live_tail_truncates_by_display_width() -> None:
     """Wide text is cut by cells, not characters, so the Live window keeps one row."""
-    from agent_code.ui.live import _fit_width
-
-    assert _fit_width("abc", 10) == "abc"
-    assert _fit_width("中文中文", 5) == "中文"  # 4 cells fit, a third char would make 6
-    assert _fit_width("中文" * 20, 7) == "中文中"
-    assert cell_len(_fit_width("中文" * 20, 7)) <= 7
-    assert _fit_width("anything", 0) == ""
+    assert fit_width("abc", 10) == "abc"
+    assert fit_width("中文中文", 5) == "中文"  # 4 cells fit, a third char would make 6
+    assert fit_width("中文" * 20, 7) == "中文中"
+    assert cell_len(fit_width("中文" * 20, 7)) <= 7
+    assert fit_width("anything", 0) == ""
 
 
 def test_console_wire_sink_writes_a_styled_transcript() -> None:
@@ -789,18 +788,18 @@ def test_transcript_prompt_style_survives_resume(tmp_path: Path) -> None:
 
 
 def test_prompt_request_helpers_build_confirm_options() -> None:
-    options_no, default_no = prompt_options(
+    options_no, default_no = build_prompt_options(
         {"type": "confirm", "message": "Run?", "default": False}
     )
     assert [key for key, _ in options_no] == ["y", "n", "a"]
     assert default_no == 1
 
-    _, default_yes = prompt_options({"type": "confirm", "message": "Run?", "default": True})
+    _, default_yes = build_prompt_options({"type": "confirm", "message": "Run?", "default": True})
     assert default_yes == 0
 
 
 def test_prompt_request_helpers_build_choice_options() -> None:
-    options, default_idx = prompt_options(
+    options, default_idx = build_prompt_options(
         {"type": "choice", "question": "Pick one", "labels": ["A", "B"], "default": 1}
     )
     assert options == [("1", "A"), ("2", "B"), ("0", "Skip / Other")]
@@ -809,10 +808,8 @@ def test_prompt_request_helpers_build_choice_options() -> None:
 
 def test_prompt_request_helpers_render_bottom_prompt_text() -> None:
     confirm_request = {"type": "confirm", "message": "Run this command?", "default": False}
-    # render_prompt_request: preview body for the Live area (empty for bare confirm/choice).
-    assert render_prompt_request(confirm_request) == ""
-    # prompt_for_request: the clean question header shown in QuestionLine.
-    assert prompt_for_request(confirm_request) == "? Run this command?"
+    assert format_prompt_preview(confirm_request) == ""
+    assert format_prompt_question(confirm_request) == "Run this command?"
 
     choice_request = {
         "type": "choice",
@@ -820,9 +817,8 @@ def test_prompt_request_helpers_render_bottom_prompt_text() -> None:
         "labels": ["A", "B"],
         "default": 0,
     }
-    # Choices live in OptionList, never duplicated in LiveArea.pending_preview.
-    assert render_prompt_request(choice_request) == ""
-    assert prompt_for_request(choice_request) == "? Pick one"
+    assert format_prompt_preview(choice_request) == ""
+    assert format_prompt_question(choice_request) == " Pick one"
 
 
 def test_prompt_request_helpers_render_detail_field() -> None:
@@ -833,10 +829,20 @@ def test_prompt_request_helpers_render_detail_field() -> None:
         "default": False,
         "detail": "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-hello\n+hi",
     }
-    assert render_prompt_request(request) == ("--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-hello\n+hi\n")
-    # The message (question line) must NOT leak into the content: it renders once,
-    # in the prompt message.
-    assert "Apply this edit" not in render_prompt_request(request)
+    assert format_prompt_preview(request) == ("--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-hello\n+hi\n")
+    assert "Apply this edit" not in format_prompt_preview(request)
+
+
+def test_prompt_request_helpers_render_header_before_detail() -> None:
+    """The approval header survives alongside the detail in the Live area preview."""
+    request = {
+        "type": "confirm",
+        "message": "Run this command?",
+        "default": False,
+        "header": "⏸ bash echo hi — waiting for approval",
+        "detail": "echo hi",
+    }
+    assert format_prompt_preview(request) == ("⏸ bash echo hi — waiting for approval\necho hi\n")
 
 
 def test_prompt_request_helpers_render_body_field() -> None:
@@ -847,7 +853,7 @@ def test_prompt_request_helpers_render_body_field() -> None:
         "default": False,
         "body": "╭─ Plan ─╮\n│ do it  │\n╰────────╯",
     }
-    assert render_prompt_request(request) == "╭─ Plan ─╮\n│ do it  │\n╰────────╯\n"
+    assert format_prompt_preview(request) == "╭─ Plan ─╮\n│ do it  │\n╰────────╯\n"
 
 
 # ---- slash ------------------------------------------------------------------

@@ -1,26 +1,26 @@
+"""Background shell process launcher writing output to ``.bg/<id>.out|.err``."""
+
 from __future__ import annotations
 
 import subprocess
 import threading
 import uuid
 from pathlib import Path
+from typing import Any
 
 from .bash_runner import MINIMAL_ENV
 
 
-def start_background(command: str, cwd: Path) -> dict:
-    """Start a shell command in the background, streaming stdout/stderr to
-    .bg/<id>.out/.err. Returns structured info immediately without waiting for exit."""
+def start_background(command: str, cwd: Path) -> dict[str, Any]:
+    """Spawn ``command`` in the background and stream stdout/stderr to ``.bg/`` files."""
     bg_id = f"bg-{uuid.uuid4().hex[:8]}"
     bg_dir = cwd / ".bg"
     bg_dir.mkdir(parents=True, exist_ok=True)
     out_path = bg_dir / f"{bg_id}.out"
     err_path = bg_dir / f"{bg_id}.err"
 
-    # Explicit UTF-8: the default encoding is GBK on Windows, so the child's UTF-8
-    # bytes get corrupted (or raise UnicodeEncodeError) and a later cat shows garbage.
-    out_f = open(str(out_path), "w", encoding="utf-8", errors="replace")
-    err_f = open(str(err_path), "w", encoding="utf-8", errors="replace")
+    out_f = open(out_path, "w", encoding="utf-8", errors="replace")
+    err_f = open(err_path, "w", encoding="utf-8", errors="replace")
 
     proc = subprocess.Popen(
         command,
@@ -32,14 +32,12 @@ def start_background(command: str, cwd: Path) -> dict:
         stderr=err_f,
     )
 
-    def _wait_and_close() -> None:
-        """Wait for the child process to finish, then close the file handles. Runs on a daemon thread."""
+    def wait_and_close() -> None:
         proc.wait()
         out_f.close()
         err_f.close()
 
-    t = threading.Thread(target=_wait_and_close, daemon=True)
-    t.start()
+    threading.Thread(target=wait_and_close, daemon=True).start()
 
     return {
         "background_id": bg_id,

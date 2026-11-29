@@ -1,5 +1,4 @@
-"""Aggregate registration entry point: default_tools() assembles every feature
-sub-module plus the cron tools."""
+"""Default tool registry aggregation across all domain tool modules."""
 
 from __future__ import annotations
 
@@ -7,25 +6,11 @@ from . import edit, memory, misc, plan, read, shell, todo, web
 from .core import Tool, ToolRegistry
 
 
-def default_tools() -> ToolRegistry:
-    # The cron tools stay lazily imported: cron_tools depends on this package's
-    # ToolContext, and importing inside the function body is what breaks that
-    # cycle (same approach as the pre-refactor tools.py).
+def _cron_tools() -> list[Tool]:
+    """Build tool definitions for recurring cron jobs."""
     from ..cron_tools import cron_cancel, cron_create, cron_list
 
-    registry = ToolRegistry()
-    for tool in (
-        *read.tools(),
-        *edit.tools(),
-        *shell.tools(),
-        *memory.tools(),
-        *todo.tools(),
-        *plan.tools(),
-        *misc.tools(),
-        *web.tools(),
-    ):
-        registry.register(tool)
-    registry.register(
+    return [
         Tool(
             name="cron_create",
             description=(
@@ -51,18 +36,14 @@ def default_tools() -> ToolRegistry:
                 },
                 "required": ["slash", "every_seconds"],
             },
-        )
-    )
-    registry.register(
+        ),
         Tool(
             name="cron_list",
             description="List all active cron jobs with their IDs, intervals, and last-run times.",
             run=cron_list,
             is_read_only=True,
             parameters={"type": "object", "properties": {}, "required": []},
-        )
-    )
-    registry.register(
+        ),
         Tool(
             name="cron_cancel",
             description="Cancel a cron job by its ID.",
@@ -74,6 +55,23 @@ def default_tools() -> ToolRegistry:
                 },
                 "required": ["id"],
             },
-        )
-    )
+        ),
+    ]
+
+
+def default_tools() -> ToolRegistry:
+    """Assemble and return the default ToolRegistry containing all built-in tools."""
+    registry = ToolRegistry()
+    for tool in (
+        *read.tools(),
+        *edit.tools(),
+        *shell.tools(),
+        *memory.tools(),
+        *todo.tools(),
+        *plan.tools(),
+        *misc.tools(),
+        *web.tools(),
+        *_cron_tools(),
+    ):
+        registry.register(tool)
     return registry

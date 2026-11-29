@@ -1,4 +1,4 @@
-"""Small, timeout-bounded git probe for the footer (branch + dirty marker)."""
+"""Timeout-bounded Git status probe for the status bar."""
 
 from __future__ import annotations
 
@@ -9,13 +9,14 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class GitInfo:
-    """The footer-relevant slice of a repository's state."""
+    """Current Git branch name and tracked dirty state."""
 
     branch: str | None = None
     dirty: bool = False
 
 
 def _parse_branch(header: str) -> str | None:
+    """Extract the branch name from a ``git status --porcelain=v1 --branch`` header line."""
     if not header.startswith("## "):
         return None
     name = header[3:].split("...", 1)[0].strip()
@@ -27,12 +28,7 @@ def _parse_branch(header: str) -> str | None:
 
 
 def read_git(cwd: Path | None, *, timeout: float = 0.4) -> GitInfo:
-    """Return the current branch and whether tracked files have changes.
-
-    The footer runs on the UI thread, so this is one short-lived command capped by
-    ``timeout``; any failure (not a repository, git missing, huge index) degrades to
-    "no branch" instead of blocking or raising.
-    """
+    """Query the current Git branch and dirty flag in ``cwd``, degrading to empty on failure."""
     if cwd is None:
         return GitInfo()
     try:

@@ -1,4 +1,4 @@
-"""File write/edit tools: file_write, file_edit."""
+"""File write and in-place replacement tools: file_write, file_edit."""
 
 from __future__ import annotations
 
@@ -10,21 +10,18 @@ from .core import Tool, ToolContext
 
 
 def file_write(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Overwrite a whole file. Upfront validation happens in agent.py's intercept block."""
+    """Create or overwrite a file under ``ctx.cwd`` and record a backup if it existed."""
     path_str = args.get("file_path", "")
     content = args.get("content", "")
-
     if not path_str:
         return "error: missing required argument 'file_path'"
 
     try:
         path = resolve_in_cwd(ctx.cwd, path_str)
-    except ValueError as e:
-        return f"error: {e}"
+    except ValueError as exc:
+        return f"error: {exc}"
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    # The model supplies the content (str), always persisted as UTF-8; existing
-    # files are backed up using the tolerant read path.
     if path.exists():
         try:
             old, _ = read_text_file(path)
@@ -33,12 +30,11 @@ def file_write(args: dict[str, Any], ctx: ToolContext) -> str:
             pass
     write_text_file(path, content, "utf-8")
     ctx.read_state.record(path, content)
-
     return f"Wrote {len(content)} chars to {path_str}"
 
 
 def file_edit(args: dict[str, Any], ctx: ToolContext) -> str:
-    """String-replacement edit. Upfront validation happens in agent.py's intercept block."""
+    """Replace ``old_string`` with ``new_string`` in a file while preserving its encoding."""
     path_str = args.get("file_path", "")
     old_string = args.get("old_string", "")
     new_string = args.get("new_string", "")
@@ -51,17 +47,11 @@ def file_edit(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"error: {exc}"
 
     try:
-        # Read tolerantly over the candidate encodings (the file may be GBK) and
-        # remember the actual encoding so we write it back unchanged -- otherwise one
-        # edit would silently rewrite a GBK file as UTF-8.
         content, encoding = read_text_file(path)
         backup(ctx.cwd, path, content)
     except (FileNotFoundError, IsADirectoryError) as exc:
         return f"error: {exc}"
 
-    # Race guard: agent.py already ran apply_single_replace to build the diff; if an
-    # external writer touched old_content between the confirm prompt and now, this
-    # catches it once more.
     new_content, err = apply_single_replace(content, old_string, new_string, replace_all)
     if err:
         return err
@@ -73,7 +63,7 @@ def file_edit(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def tools() -> list[Tool]:
-    """Registration metadata for this module's tools -- kept next to the implementation."""
+    """Return file write and edit Tool definitions."""
     return [
         Tool(
             name="file_write",

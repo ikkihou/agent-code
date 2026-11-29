@@ -1,14 +1,5 @@
-"""
-##
-##       filename: prompt_ui.py
-##        created: 2026/07/16
-##         author: Paul_Bao
-##            IDE: Neovim
-##       Version : 1.0
-##       Contact : paulbao@mail.ecust.edu.cn
-"""
+"""User confirmation and single-choice prompt routing (REPL asker or CLI typer fallback)."""
 
-# here put the import lib
 from __future__ import annotations
 
 import difflib
@@ -16,84 +7,80 @@ from io import StringIO
 from typing import Any
 
 import typer
+from rich.console import Console
 from rich.markup import escape
+from rich.panel import Panel
+from rich.text import Text
 
-from .runtime import PromptAsker, PromptFallback, PromptRequest, RuntimeState
+from .runtime import PromptFallback, PromptRequest, RuntimeState
 
 
-def _ask_request(state: RuntimeState, request: PromptRequest, fallback: PromptFallback) -> Any:
-    """Where the worker asks the user something. The interactive shell injects an asker,
-    so the question is posted back to the main-thread event loop; one-shot mode injects
-    nothing (state.asker is None) and asks directly through the typer fallback."""
+def _ask_user(state: RuntimeState, request: PromptRequest, fallback: PromptFallback) -> Any:
+    """Route a prompt request through the REPL's injected asker or fall back to typer."""
     if state.asker is not None:
         return state.asker(request)
     return fallback()
 
 
-def render_diff(old: str, new: str, path: str, *, markup: bool = True) -> str:
-    """Build a unified diff with difflib and color added/removed lines with rich markup.
+def _approval_header(label: str) -> str:
+    """Format the one-line header indicating which tool is waiting for approval."""
+    return f"⏸ {label} — waiting for approval"
 
-    With ``markup=True`` each line's *content* is markup-escaped first, so a body
-    containing ``[x]`` cannot be parsed as a Rich style when the caller prints with
-    ``markup=True``; only the ``[red]``/``[green]`` wrappers added here are markup.
-    With ``markup=False`` the diff is returned as plain text (no wrappers), for paths
-    that render it verbatim rather than as Rich markup.
-    """
-    old_lines = old.splitlines(keepends=True)
-    new_lines = new.splitlines(keepends=True)
+
+def render_diff(old: str, new: str, path: str, *, markup: bool = True) -> str:
+    """Generate a unified diff between ``old`` and ``new``, optionally wrapped in Rich markup."""
     diff_lines = difflib.unified_diff(
-        old_lines,
-        new_lines,
+        old.splitlines(keepends=True),
+        new.splitlines(keepends=True),
         fromfile=f"a/{path}",
         tofile=f"b/{path}",
     )
-    colored: list[str] = []
-    for line in diff_lines:
-        line = line.rstrip()
+    formatted: list[str] = []
+    for raw_line in diff_lines:
+        line = raw_line.rstrip()
         if not markup:
-            colored.append(line)
+            formatted.append(line)
         elif line.startswith("---") or line.startswith("+++"):
-            colored.append(f"[bold]{escape(line)}[/bold]")
+            formatted.append(f"[bold]{escape(line)}[/bold]")
         elif line.startswith("-"):
-            colored.append(f"[red]{escape(line)}[/red]")
+            formatted.append(f"[red]{escape(line)}[/red]")
         elif line.startswith("+"):
-            colored.append(f"[green]{escape(line)}[/green]")
+            formatted.append(f"[green]{escape(line)}[/green]")
         elif line.startswith("@@"):
-            colored.append(f"[cyan]{escape(line)}[/cyan]")
+            formatted.append(f"[cyan]{escape(line)}[/cyan]")
         else:
-            colored.append(escape(line))
-    return "\n".join(colored)
+            formatted.append(escape(line))
+    return "\n".join(formatted)
 
 
 def confirm_edit(state: RuntimeState, path: str, detail: str = "") -> bool:
-    """Ask the user whether to apply this edit; defaults to no.
-
-    ``detail`` carries the diff preview so the interactive asker can show the actual
-    change instead of asking for a blind approval.
-    """
+    """Prompt the user to approve a file write or edit."""
+    message = f"Apply this edit to {path}?"
     return bool(
-        _ask_request(
+        _ask_user(
             state,
             {
                 "type": "confirm",
-                "message": f"Apply this edit to {path}?",
+                "message": message,
                 "default": False,
+                "header": _approval_header(f"diff {path}"),
                 "detail": detail,
             },
-            lambda: typer.confirm(f"Apply this edit to {path}?", default=False),
+            lambda: typer.confirm(message, default=False),
         )
     )
 
 
 def confirm_command(state: RuntimeState, command: str) -> bool:
-    """Ask the user whether to run this bash command; defaults to no."""
+    """Prompt the user to approve a shell command execution."""
     return bool(
-        _ask_request(
+        _ask_user(
             state,
             {
                 "type": "confirm",
                 "message": "Run this command?",
                 "default": False,
+                "header": _approval_header(f"bash {command[:60]}"),
                 "detail": command,
             },
             lambda: typer.confirm("Run this command?", default=False),
@@ -102,19 +89,16 @@ def confirm_command(state: RuntimeState, command: str) -> bool:
 
 
 def confirm_tool_use(state: RuntimeState, tool_name: str, detail: str) -> bool:
-    """Ask the user whether to allow a non-bash ask-class tool, e.g. external network access.
-
-    The detail is already embedded in the message here (unlike edits/commands, where the
-    diff/command is too big for one line), so don't also send it as the body.
-    """
+    """Prompt the user to approve an external tool call (such as web_fetch or web_search)."""
     message = f"Allow {tool_name}: {detail}?"
     return bool(
-        _ask_request(
+        _ask_user(
             state,
             {
                 "type": "confirm",
                 "message": message,
                 "default": False,
+                "header": _approval_header(tool_name),
             },
             lambda: typer.confirm(message, default=False),
         )
@@ -122,15 +106,10 @@ def confirm_tool_use(state: RuntimeState, tool_name: str, detail: str) -> bool:
 
 
 def _render_plan_panel(plan_summary: str) -> str:
-    from rich.console import Console
-    from rich.panel import Panel
-    from rich.text import Text
-
+    """Render ``plan_summary`` inside a plain-text Rich Panel."""
     buffer = StringIO()
     Console(file=buffer, no_color=True).print(
         Panel(
-            # Text(...) so the plan is verbatim: Rich parses markup in plain str
-            # renderables, and plan text comes from the model.
             Text(plan_summary or "(empty plan_summary)"),
             title="Plan",
             border_style="blue",
@@ -140,44 +119,41 @@ def _render_plan_panel(plan_summary: str) -> str:
 
 
 def confirm_plan(state: RuntimeState, plan_summary: str) -> bool:
+    """Display the proposed plan and prompt the user for approval to exit plan mode."""
     panel = _render_plan_panel(plan_summary)
+    message = "Approve this plan and exit plan mode?"
 
-    def _do() -> bool:
+    def prompt_cli_confirm() -> bool:
         typer.echo(panel, nl=False)
-
-        return typer.confirm("Approve this plan and exit plan mode?", default=False)
+        return typer.confirm(message, default=False)
 
     return bool(
-        _ask_request(
+        _ask_user(
             state,
             {
                 "type": "confirm",
-                "message": "Approve this plan and exit plan mode?",
+                "message": message,
                 "default": False,
                 "body": panel,
             },
-            _do,
+            prompt_cli_confirm,
         )
     )
 
 
 def prompt_single_choice(state: RuntimeState, question: str, labels: list[str]) -> str | None:
-    def ask_choice() -> str:
-        from rich.console import Console
+    """Prompt the user to pick one option from ``labels``; return the chosen label or None."""
 
+    def prompt_cli_choice() -> str:
         console = Console()
-        # Question/labels are model-controlled content: markup must stay off, or a
-        # label containing "[x]" would be parsed as a Rich style (garbled or crash),
-        # and highlight=False keeps bare numbers from being colorized.
         console.print(f"\n? {question}", markup=False, highlight=False)
-        for i, label in enumerate(labels, 1):
-            console.print(f"  {i}. {label}", markup=False, highlight=False)
+        for index, label in enumerate(labels, 1):
+            console.print(f"  {index}. {label}", markup=False, highlight=False)
         console.print("  0. Skip / Other", markup=False, highlight=False)
-
         return typer.prompt("Choice", default="0")
 
     try:
-        choice = _ask_request(
+        choice = _ask_user(
             state,
             {
                 "type": "choice",
@@ -185,7 +161,7 @@ def prompt_single_choice(state: RuntimeState, question: str, labels: list[str]) 
                 "labels": labels,
                 "default": 0,
             },
-            ask_choice,
+            prompt_cli_choice,
         )
         idx = int(choice)
         if 1 <= idx <= len(labels):

@@ -1,19 +1,4 @@
-"""Pure transcript state machine: the wire event stream -> ordered render items.
-
-This is the frontend-agnostic half of the REPL, shared by the Textual app (and any
-future frontend). It owns the ``LiveArea`` (streaming tail / spinner / pending preview)
-and turns one drained event batch into an ordered list of render items:
-
-- ``OutputChunk`` for static text / notifications (paragraph-committed prose),
-- ``ThinkingItem`` for one contiguous extended-thinking block,
-- ``ToolCallItem`` for one finished tool call.
-
-The ordering rule is the point of the state machine: streamed prose must land before
-the tool call that followed it, and thinking must land before the answer it precedes.
-Consecutive ``ThinkingItem`` and ``ToolCallItem`` items emitted between two prose
-``OutputChunk``s form one foldable step group in the TUI, titled with
-``format_step_title``.
-"""
+"""Frontend-agnostic state machine converting wire event batches into ordered TranscriptItems."""
 
 from __future__ import annotations
 
@@ -34,7 +19,7 @@ from .live import LiveArea, preview_lines
 
 
 def format_step_title(thinking_count: int, tool_count: int) -> str:
-    """Collapsed step-group label summarizing thinking and tool-call counts."""
+    """Format the summary label for a collapsed StepBlock (e.g. ``✻ 1 thinking, 2 tools``)."""
     parts: list[str] = []
     if thinking_count > 0:
         parts.append(f"{thinking_count} thinking")
@@ -47,104 +32,99 @@ def format_step_title(thinking_count: int, tool_count: int) -> str:
 
 
 class TranscriptSink:
-    """Consumes wire events and produces the items a frontend should commit."""
+    """Folds wire event batches into ordered render items while maintaining LiveArea state."""
 
     def __init__(self) -> None:
         self.live = LiveArea()
-        # Consecutive thinking deltas form one block; the buffer flushes when any other
-        # event arrives (the next text block, a tool call, or the turn boundary).
         self.thinking: list[str] = []
-        # Producer timestamps (time.monotonic) of the current thinking block; used to
-        # report its duration. Stays 0.0 when the producer does not stamp.
         self.thinking_started_at: float = 0.0
         self.thinking_last_at: float = 0.0
-        # call_id -> (name, args_preview, args_full) captured at ToolCallStarted, so the
-        # finished item can carry the arguments even when parallel calls settle out of
-        # order.
         self.active_tools: dict[str, tuple[str, str, str]] = {}
 
     def handle_batch(self, batch: list[WireEvent]) -> list[TranscriptItem]:
-        """Fold one drained batch into the items to commit (in scrollback order).
-
-        Pure state transition over the Live area and the thinking/tool buffers: no
-        terminal IO, so the ordering rules are testable without an event loop.
-        """
+        """Process a batch of wire events and return items ready to commit to scrollback."""
         commit: list[TranscriptItem] = []
         for event in batch:
-            if isinstance(event, ThinkingDelta):
-                # Thinking opens a block: flush any prose that preceded it so the
-                # reasoning lands before the answer that follows.
-                if not self.thinking:
-                    self._flush_prose(commit)
-                if event.at:
-                    if not self.thinking_started_at:
-                        self.thinking_started_at = event.at
-                    self.thinking_last_at = event.at
-                self.thinking.append(event.text)
-                continue
-            if isinstance(event, TextDelta):
-                self._flush_thinking(commit)
-                for paragraph in self.live.feed_stream(event.text):
-                    commit.append(OutputChunk(paragraph, format="markdown"))
-                continue
-            if isinstance(event, ToolCallStarted):
-                self._flush_thinking(commit)
-                self._flush_prose(commit)
-                self.active_tools[event.call_id] = (
-                    event.name,
-                    event.args_preview,
-                    event.args_full,
-                )
-                self._sync_active_tool()
-                continue
-            if isinstance(event, ToolCallCompleted):
-                self._flush_thinking(commit)
-                self._flush_prose(commit)
-                name, args_preview, args_full = self.active_tools.pop(
-                    event.call_id, (event.name, "", "")
-                )
-                self._sync_active_tool()
-                commit.append(
-                    ToolCallItem(
-                        name=name,
-                        args_preview=args_preview,
-                        status=tool_outcome(event),
-                        args_full=args_full,
-                        result=event.result,
-                    )
-                )
-                continue
-            if isinstance(event, TurnStarted):
-                self._flush_thinking(commit)
-                self._flush_prose(commit, close_fence=True)
-                self.live.turn_active = True
-                self.live.turn_started_at = time.monotonic()
-                self.live.reset_stream()
-                self.live.active_tool = None
-                self.active_tools.clear()
-                continue
-            if isinstance(event, TurnEnded):
-                self._flush_thinking(commit)
-                self._flush_prose(commit, trailing_blank=False, close_fence=True)
-                self.live.turn_active = False
-                self.live.active_tool = None
-                self.live.pending_preview = []
-                self.active_tools.clear()
-                continue
-
-            preview = preview_lines(event)
-            if preview is not None:
-                self._flush_thinking(commit)
-                self._flush_prose(commit)
-                self.live.pending_preview = preview
-                continue
-            self._flush_thinking(commit)
-            self._flush_prose(commit)
-            commit.extend(event_to_chunks(event))
+            self._handle_event(event, commit)
         return commit
 
+    def _handle_event(self, event: WireEvent, commit: list[TranscriptItem]) -> None:
+        """Advance state for a single wire event and append any finished items to ``commit``."""
+        if isinstance(event, ThinkingDelta):
+            if not self.thinking:
+                self._flush_prose(commit)
+            if event.at:
+                if not self.thinking_started_at:
+                    self.thinking_started_at = event.at
+                self.thinking_last_at = event.at
+            self.thinking.append(event.text)
+            return
+
+        if isinstance(event, TextDelta):
+            self._flush_thinking(commit)
+            for paragraph in self.live.feed_stream(event.text):
+                commit.append(OutputChunk(paragraph, format="markdown"))
+            return
+
+        if isinstance(event, ToolCallStarted):
+            self._flush_thinking(commit)
+            self._flush_prose(commit)
+            self.active_tools[event.call_id] = (
+                event.name,
+                event.args_preview,
+                event.args_full,
+            )
+            self._sync_active_tool()
+            return
+
+        if isinstance(event, ToolCallCompleted):
+            self._flush_thinking(commit)
+            self._flush_prose(commit)
+            name, args_preview, args_full = self.active_tools.pop(
+                event.call_id,
+                (event.name, "", ""),
+            )
+            self._sync_active_tool()
+            commit.append(
+                ToolCallItem(
+                    name=name,
+                    args_preview=args_preview,
+                    status=tool_outcome(event),
+                    args_full=args_full,
+                    result=event.result,
+                )
+            )
+            return
+
+        if isinstance(event, TurnStarted):
+            self._flush_thinking(commit)
+            self._flush_prose(commit, close_fence=True)
+            self.live.turn_active = True
+            self.live.turn_started_at = time.monotonic()
+            self.live.reset_stream()
+            self.live.active_tool = None
+            self.active_tools.clear()
+            return
+
+        if isinstance(event, TurnEnded):
+            self._flush_thinking(commit)
+            self._flush_prose(commit, trailing_blank=False, close_fence=True)
+            self.live.turn_active = False
+            self.live.active_tool = None
+            self.live.pending_preview = []
+            self.active_tools.clear()
+            return
+
+        self._flush_thinking(commit)
+        self._flush_prose(commit)
+        preview = preview_lines(event)
+        if preview is not None:
+            self.live.pending_preview = preview
+            return
+        commit.extend(event_to_chunks(event))
+
     def _sync_active_tool(self) -> None:
-        """Keep ``live.active_tool`` aligned with all currently in-flight tool calls."""
+        """Update ``live.active_tool`` to summarize currently in-flight tool calls."""
         if not self.active_tools:
             self.live.active_tool = None
             return
@@ -155,7 +135,7 @@ class TranscriptSink:
             self.live.active_tool = f"{names[0]} (+{len(names) - 1} more)"
 
     def _flush_thinking(self, commit: list[TranscriptItem]) -> None:
-        """Close the current thinking block, if any, so it keeps its place."""
+        """Close the current thinking buffer and append a ThinkingItem to ``commit``."""
         if not self.thinking:
             return
         text = "".join(self.thinking)
@@ -177,11 +157,9 @@ class TranscriptSink:
         trailing_blank: bool = True,
         close_fence: bool = False,
     ) -> None:
-        """Move the open streamed paragraph into ``commit`` so it keeps its place."""
+        """Flush any open paragraph from LiveArea into ``commit``."""
         tail = self.live.flush_paragraph(close_fence=close_fence)
         if not tail.strip():
             return
-        if trailing_blank:
-            commit.append(OutputChunk(tail.rstrip("\n") + "\n\n", format="markdown"))
-        else:
-            commit.append(OutputChunk(tail, format="markdown"))
+        text = tail.rstrip("\n") + "\n\n" if trailing_blank else tail
+        commit.append(OutputChunk(text, format="markdown"))

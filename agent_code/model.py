@@ -1,18 +1,10 @@
-"""
-##
-##       filename: model.py
-##        created: 2026/06/14
-##         author: Paul_Bao
-##            IDE: Neovim
-##       Version : 1.0
-##       Contact : paulbao@mail.ecust.edu.cn
-"""
+"""Model provider abstraction, Anthropic streaming adapter, and mock provider."""
 
-# here put the import lib
 from __future__ import annotations
 
 import json
 import os
+import queue
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -26,6 +18,8 @@ from .context import TokenUsage, estimate_messages_tokens
 
 @dataclass
 class ToolCall:
+    """Single tool invocation requested by the model."""
+
     id: str
     name: str
     arguments: dict[str, Any]
@@ -33,6 +27,8 @@ class ToolCall:
 
 @dataclass
 class ToolResult:
+    """Observation returned from executing a tool call."""
+
     tool_call_id: str
     content: str
     is_error: bool = False
@@ -40,17 +36,17 @@ class ToolResult:
 
 @dataclass
 class ModelResponse:
+    """Normalized model completion with optional tool calls and token usage."""
+
     text: str | None = None
     tool_calls: list[ToolCall] | None = None
     assistant_content: list[dict[str, Any]] | None = None
     stop_reason: str = "end_turn"
-    # Token counts reported by the API for this response; None when the provider
-    # (or a test double) does not report usage. Consumers must treat it as optional.
     usage: TokenUsage | None = None
 
 
 class CancellationSignal(Protocol):
-    """Provider-facing cancellation contract implemented by threading.Event."""
+    """Cancellation contract satisfied by ``threading.Event``."""
 
     def is_set(self) -> bool: ...
 
@@ -58,24 +54,20 @@ class CancellationSignal(Protocol):
 
 
 class ModelRequestAborted(RuntimeError):
-    """Raised when the caller cancels an in-flight model request."""
+    """Raised when an in-flight model request is cancelled by the user."""
 
 
 @dataclass(frozen=True)
 class ModelStreamEvent:
+    """Incremental event yielded by a streaming model completion."""
+
     type: Literal["text_delta", "thinking_delta", "completed"]
     text: str | None = None
     response: ModelResponse | None = None
 
 
 class ModelProvider(Protocol):
-    """What the agent loop needs from a model: a streaming completion.
-
-    The loop never calls a blocking ``complete()``; concrete providers may offer one as
-    a convenience built on ``complete_stream()`` (both ``AnthropicProvider`` and
-    ``MockProvider`` do). Keeping the protocol at the streaming surface means a
-    streaming-only double is a valid provider.
-    """
+    """Streaming completion interface consumed by the agent loop."""
 
     def complete_stream(
         self,
@@ -88,12 +80,9 @@ class ModelProvider(Protocol):
 
 
 def _load_claude_settings() -> dict[str, str]:
-    """Load environment variables from the env field of ~/.claude/settings.json."""
+    """Read environment variables from the ``env`` block of ``~/.claude/settings.json``."""
     settings_path = Path.home() / ".claude" / "settings.json"
     try:
-        # Explicit UTF-8: the default encoding is GBK on Chinese Windows, so a Chinese
-        # comment in the settings file would raise UnicodeDecodeError. errors="replace"
-        # keeps a bad read from taking the whole startup down.
         data = json.loads(settings_path.read_text(encoding="utf-8", errors="replace"))
         return data.get("env", {})
     except FileNotFoundError, json.JSONDecodeError, PermissionError, UnicodeError:
@@ -101,6 +90,7 @@ def _load_claude_settings() -> dict[str, str]:
 
 
 def _to_anthropic_tools(tools: list[Any]) -> list[dict[str, Any]]:
+    """Serialize registered tools into the Anthropic API tool schema format."""
     return [
         {
             "name": tool.name,
@@ -112,26 +102,26 @@ def _to_anthropic_tools(tools: list[Any]) -> list[dict[str, Any]]:
 
 
 def _parse_tool_input(value: object) -> dict[str, Any]:
+    """Normalize a tool input payload to a dictionary."""
     return value if isinstance(value, dict) else {}
 
 
 def _content_block_to_dict(block: Any) -> dict[str, Any]:
+    """Convert an SDK content block object into a plain dictionary."""
     if hasattr(block, "model_dump"):
         return block.model_dump(exclude_none=True)
-
     if hasattr(block, "dict"):
         return block.dict(exclude_none=True)
 
-    data = {"type": block.type}
-    for name in ("text", "id", "name", "input", "thinking", "signature"):
-        if hasattr(block, name):
-            data[name] = getattr(block, name)
-
+    data: dict[str, Any] = {"type": block.type}
+    for attr in ("text", "id", "name", "input", "thinking", "signature"):
+        if hasattr(block, attr):
+            data[attr] = getattr(block, attr)
     return data
 
 
 def _to_token_usage(response: Any) -> TokenUsage | None:
-    """Read the API usage report, tolerating missing fields and missing usage."""
+    """Extract token usage counts from an API response object."""
     usage = getattr(response, "usage", None)
     if usage is None:
         return None
@@ -150,15 +140,13 @@ def _to_token_usage(response: Any) -> TokenUsage | None:
 
 
 def _to_model_response(response: Any) -> ModelResponse:
-    """Convert an Anthropic-compatible response into the provider-neutral model."""
+    """Convert an Anthropic API message into a normalized ModelResponse."""
     text_parts: list[str] = []
     tool_calls: list[ToolCall] = []
     assistant_content: list[dict[str, Any]] = []
 
     for block in response.content:
-        # Preserve thinking/signature and unknown compatible fields for later turns.
         assistant_content.append(_content_block_to_dict(block))
-
         if block.type == "text":
             text_parts.append(block.text)
         elif block.type == "tool_use":
@@ -180,19 +168,55 @@ def _to_model_response(response: Any) -> ModelResponse:
 
 
 def _completed_response(events: Iterator[ModelStreamEvent]) -> ModelResponse:
+    """Consume a stream and return its final completed ModelResponse."""
     for event in events:
         if event.type == "completed" and event.response is not None:
             return event.response
     raise RuntimeError("provider stream ended without a completed response")
 
 
+def _start_stream_reader(
+    stream: Any,
+) -> tuple[queue.Queue[tuple[str, Any]], threading.Thread]:
+    """Spawn a daemon thread that reads SDK stream events into a pollable queue."""
+    events: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+    def read_stream() -> None:
+        try:
+            for event in stream:
+                events.put(("event", event))
+        except Exception as exc:
+            events.put(("error", exc))
+        finally:
+            events.put(("done", None))
+
+    reader = threading.Thread(target=read_stream, name="model-stream-reader", daemon=True)
+    reader.start()
+    return events, reader
+
+
+def _translate_sdk_delta(event: Any) -> ModelStreamEvent | None:
+    """Convert an Anthropic ``content_block_delta`` event into a ModelStreamEvent."""
+    if getattr(event, "type", None) != "content_block_delta":
+        return None
+    delta = event.delta
+    if delta.type == "text_delta":
+        return ModelStreamEvent(type="text_delta", text=delta.text)
+    if delta.type == "thinking_delta":
+        return ModelStreamEvent(type="thinking_delta", text=delta.thinking)
+    return None
+
+
 class MockProvider:
+    """Deterministic in-memory model provider for local testing."""
+
     def complete(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
     ) -> ModelResponse:
+        """Return a synchronous completion from the mock stream."""
         return _completed_response(self.complete_stream(messages, tools, system))
 
     def complete_stream(
@@ -203,12 +227,10 @@ class MockProvider:
         *,
         signal: CancellationSignal | None = None,
     ) -> Iterator[ModelStreamEvent]:
+        """Yield a canned text delta and completed response with deterministic token usage."""
         if signal is not None and signal.is_set():
             raise ModelRequestAborted()
 
-        # A fake model that always returns a fixed line -- enough to exercise the
-        # CLI <-> Provider boundary. Usage is deterministic: a cheap estimate of the
-        # request plus 50 tokens, so a test can pad a message to cross a threshold.
         usage = TokenUsage(input_tokens=estimate_messages_tokens(messages) + 50)
         response = ModelResponse(text="I am MockProvider; you said: mocking", usage=usage)
         yield ModelStreamEvent(type="text_delta", text=response.text)
@@ -219,6 +241,8 @@ class MockProvider:
 
 
 class AnthropicProvider:
+    """Anthropic-compatible streaming model provider (targets DeepSeek by default)."""
+
     def __init__(
         self,
         model: str = "deepseek-flash",
@@ -226,9 +250,7 @@ class AnthropicProvider:
         base_url: str | None = None,
         thinking_budget: int | None = 1024,
     ) -> None:
-        # Prefer the env field of ~/.claude/settings.json, then fall back to os.environ.
         claude_env = _load_claude_settings()
-
         api_key = (
             claude_env.get("ANTHROPIC_AUTH_TOKEN")
             or claude_env.get("ANTHROPIC_API_KEY")
@@ -252,32 +274,26 @@ class AnthropicProvider:
         )
         self.client = Anthropic(api_key=api_key, base_url=self.base_url)
 
-    def _request_kwargs(
+    def _build_request_kwargs(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
     ) -> dict[str, Any]:
+        """Assemble keyword arguments for ``client.messages.stream``."""
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "messages": messages,
         }
-
         if tools:
             kwargs["tools"] = _to_anthropic_tools(tools)
-
         if system:
             kwargs["system"] = system
-
-        # Extended thinking is opt-in via ``thinking_budget``. The API requires
-        # ``budget_tokens`` to stay below ``max_tokens``; skip it when the budget is
-        # unusable instead of sending a request the provider would reject.
         if self.thinking_budget is not None:
             budget = min(self.thinking_budget, self.max_tokens - 1)
             if budget > 0:
                 kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
-
         return kwargs
 
     def complete(
@@ -286,6 +302,7 @@ class AnthropicProvider:
         tools: list[Any] | None = None,
         system: str | None = None,
     ) -> ModelResponse:
+        """Run a blocking completion by consuming ``complete_stream``."""
         return _completed_response(self.complete_stream(messages, tools, system))
 
     def complete_stream(
@@ -296,51 +313,32 @@ class AnthropicProvider:
         *,
         signal: CancellationSignal | None = None,
     ) -> Iterator[ModelStreamEvent]:
-        """Yield text deltas and actively close the HTTP stream on cancellation."""
+        """Stream deltas on a background reader thread so abort signals interrupt stalled reads."""
         if signal is not None and signal.is_set():
             raise ModelRequestAborted()
 
-        kwargs = self._request_kwargs(messages, tools, system)
+        kwargs = self._build_request_kwargs(messages, tools, system)
         with self.client.messages.stream(**kwargs) as stream:
-            finished = threading.Event()
-            watcher: threading.Thread | None = None
-
-            if signal is not None:
-
-                def close_on_abort() -> None:
-                    while not finished.is_set():
-                        if signal.wait(0.05):
-                            try:
-                                stream.close()
-                            except Exception:
-                                # The consumer maps the resulting read failure to
-                                # ModelRequestAborted when the signal is set.
-                                pass
-                            return
-
-                watcher = threading.Thread(
-                    target=close_on_abort,
-                    name="model-stream-canceller",
-                    daemon=True,
-                )
-                watcher.start()
-
+            events, reader = _start_stream_reader(stream)
             try:
-                for event in stream:
+                while True:
                     if signal is not None and signal.is_set():
                         raise ModelRequestAborted()
+                    try:
+                        kind, payload = events.get(timeout=0.05)
+                    except queue.Empty:
+                        continue
 
-                    if event.type == "content_block_delta":
-                        if event.delta.type == "text_delta":
-                            yield ModelStreamEvent(
-                                type="text_delta",
-                                text=event.delta.text,
-                            )
-                        elif event.delta.type == "thinking_delta":
-                            yield ModelStreamEvent(
-                                type="thinking_delta",
-                                text=event.delta.thinking,
-                            )
+                    if kind == "done":
+                        break
+                    if kind == "error":
+                        if signal is not None and signal.is_set():
+                            raise ModelRequestAborted() from None
+                        raise payload
+
+                    stream_event = _translate_sdk_delta(payload)
+                    if stream_event is not None:
+                        yield stream_event
 
                 if signal is not None and signal.is_set():
                     raise ModelRequestAborted()
@@ -356,10 +354,8 @@ class AnthropicProvider:
                     raise ModelRequestAborted() from None
                 raise
             finally:
-                finished.set()
                 stream.close()
-                if watcher is not None:
-                    watcher.join(timeout=0.1)
+                reader.join(timeout=0.1)
 
 
 def create_provider(
@@ -367,6 +363,7 @@ def create_provider(
     model: str,
     base_url: str | None = None,
 ) -> ModelProvider:
+    """Instantiate a ModelProvider by name (``anthropic`` or ``mock``)."""
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url)
     if name == "mock":

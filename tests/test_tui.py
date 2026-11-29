@@ -194,12 +194,12 @@ def test_app_opens_slash_completion_menu(tmp_path: Path) -> None:
             await pilot.pause()
             completion = app.query_one("#completion", OptionList)
             assert completion.display is True
-            assert app._suggestions and app._suggestions[0].insert == "/help"
+            assert app._completion_ctrl is not None
+            assert app._completion_ctrl.suggestions[0].insert == "/help"
 
             await pilot.press("tab")
             await pilot.pause()
             assert app._prompt.text == "/help"
-            # Tab accepts the command and closes the menu (no one-row leftover).
             assert completion.display is False
         app._job_queue.put("__EXIT__")
 
@@ -266,7 +266,8 @@ def test_app_tab_accepts_slash_completion_and_closes_menu(tmp_path: Path) -> Non
             await pilot.pause()
             menu = app.query_one(OptionList)
             assert menu.display is True
-            expected = app._suggestions[0].insert
+            assert app._completion_ctrl is not None
+            expected = app._completion_ctrl.suggestions[0].insert
 
             await pilot.press("tab")
             await pilot.pause()
@@ -561,9 +562,9 @@ def test_app_renders_thinking_and_tool_as_collapsed_blocks(tmp_path: Path) -> No
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._append_item(ThinkingItem("pondering the answer"))
-            app._append_item(OutputChunk("the answer\n"))
-            app._append_item(ToolCallItem(name="bash", args_preview="{}", status="ok"))
+            app._commit_item(ThinkingItem("pondering the answer"))
+            app._commit_item(OutputChunk("the answer\n"))
+            app._commit_item(ToolCallItem(name="bash", args_preview="{}", status="ok"))
             await pilot.pause()
 
             thinking = app.query_one(ThinkingBlock)
@@ -588,7 +589,7 @@ def test_thinking_block_shows_duration_in_title(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._append_item(ThinkingItem("pondering", duration=2.3))
+            app._commit_item(ThinkingItem("pondering", duration=2.3))
             await pilot.pause()
             assert app.query_one(ThinkingBlock).title == "✻ Thought for 2.3s"
         app._job_queue.put("__EXIT__")
@@ -601,7 +602,7 @@ def test_thinking_title_uses_milliseconds_under_a_second(tmp_path: Path) -> None
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._append_item(ThinkingItem("pondering", duration=0.184))
+            app._commit_item(ThinkingItem("pondering", duration=0.184))
             await pilot.pause()
             assert app.query_one(ThinkingBlock).title == "✻ Thought for 184ms"
         app._job_queue.put("__EXIT__")
@@ -614,7 +615,7 @@ def test_tool_title_summarizes_the_command_argument(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._append_item(
+            app._commit_item(
                 ToolCallItem(
                     name="bash",
                     args_preview='{"command": "rg -n foo src"}',
@@ -652,7 +653,7 @@ def test_thinking_block_is_borderless_and_transparent(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._append_item(ThinkingItem("pondering", duration=1.0))
+            app._commit_item(ThinkingItem("pondering", duration=1.0))
             await pilot.pause()
             block = app.query_one(ThinkingBlock)
             assert block.styles.border_top[0] == ""
@@ -671,8 +672,8 @@ def test_block_log_puts_one_blank_row_between_blocks(tmp_path: Path) -> None:
             await pilot.pause()
             log = app.query_one(BlockLog)
             log.append_chunk(OutputChunk("one\n"))
-            log.append_thinking(ThinkingItem("ponder"))
-            log.append_tool(ToolCallItem(name="bash", args_preview="{}", status="ok"))
+            log.append_step(ThinkingItem("ponder"))
+            log.append_step(ToolCallItem(name="bash", args_preview="{}", status="ok"))
             log.append_chunk(OutputChunk("two\n"))
             log.append_chunk(render_user_prompt("hello"))
             await pilot.pause()
@@ -714,7 +715,7 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
             log = app.query_one(BlockLog)
 
             # First item immediately mounts a collapsed StepBlock.
-            app._append_item(ThinkingItem("step 1 reasoning", duration=0.4))
+            app._commit_item(ThinkingItem("step 1 reasoning", duration=0.4))
             await pilot.pause()
             steps = list(log.query(StepBlock))
             assert len(steps) == 1
@@ -723,13 +724,15 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
 
             # Subsequent tool calls and thinking before any text dynamically update the
             # same StepBlock in place.
-            app._append_item(ToolCallItem(name="bash", args_preview='{"command": "ls"}', status="ok"))
+            app._commit_item(
+                ToolCallItem(name="bash", args_preview='{"command": "ls"}', status="ok")
+            )
             await pilot.pause()
             assert len(log.query(StepBlock)) == 1
             assert steps[0].title == "✻ 1 thinking, 1 tool"
 
-            app._append_item(ThinkingItem("step 2 reasoning", duration=1.1))
-            app._append_item(
+            app._commit_item(ThinkingItem("step 2 reasoning", duration=1.1))
+            app._commit_item(
                 ToolCallItem(name="read_file", args_preview='{"path": "a.py"}', status="ok")
             )
             await pilot.pause()
@@ -746,8 +749,8 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
             assert all(w.collapsed is True for w in steps[0].step_widgets)
 
             # Text closes the current StepBlock; the next tool call after text opens a new one.
-            app._append_item(OutputChunk("intermediate explanation\n\n", format="markdown"))
-            app._append_item(
+            app._commit_item(OutputChunk("intermediate explanation\n\n", format="markdown"))
+            app._commit_item(
                 ToolCallItem(name="file_edit", args_preview='{"file_path": "a.py"}', status="ok")
             )
             await pilot.pause()
@@ -898,7 +901,9 @@ def test_stylesheet_contains_no_hex_literals() -> None:
     """styles/default.tcss must resolve colors through AGENT_THEME variables, not inline hex."""
     import re
 
-    tcss_path = Path(__file__).resolve().parent.parent / "agent_code" / "ui" / "styles" / "default.tcss"
+    tcss_path = (
+        Path(__file__).resolve().parent.parent / "agent_code" / "ui" / "styles" / "default.tcss"
+    )
     content = tcss_path.read_text(encoding="utf-8")
     assert re.search(r"#[0-9a-fA-F]{3,8}\b", content) is None
 
@@ -961,9 +966,7 @@ def test_block_log_rewraps_markdown_and_prompt_bars_on_resize(tmp_path: Path) ->
             await pilot.pause()
             log = app.query_one(BlockLog)
             wide_width = log.content_width()
-            prompt_lines_wide = [
-                line for line in log.plain_text().splitlines() if "hello" in line
-            ]
+            prompt_lines_wide = [line for line in log.plain_text().splitlines() if "hello" in line]
             assert prompt_lines_wide and len(prompt_lines_wide[0]) == wide_width
 
             await pilot.resize_terminal(70, 30)
@@ -1040,7 +1043,8 @@ def test_completion_menu_renders_meta_and_respects_cursor_location(tmp_path: Pat
             # Multiline input with cursor on row 0: completion replaces on row 0 only.
             app._prompt.load_text("check @read\nsecond line")
             app._prompt.move_cursor((0, len("check @read")))
-            app._refresh_completion()
+            assert app._completion_ctrl is not None
+            app._completion_ctrl.refresh()
             await pilot.pause()
             assert menu.display is True
 
@@ -1072,7 +1076,7 @@ def test_pending_confirm_prompt_supports_single_key_y_n_and_always_allow(
             await pilot.press("y")
             await pilot.pause()
             assert q1.get_nowait() is True
-            assert app._pending_prompt is None
+            assert app._approval_ctrl is not None and not app._approval_ctrl.is_active
             assert menu.display is False
             assert app._prompt.text == ""
 
@@ -1201,7 +1205,7 @@ def test_ctrl_o_toggles_latest_collapsible_block_and_formats_edit_diff(
                     "new_string": "x = 2\n",
                 }
             )
-            app._append_item(
+            app._commit_item(
                 ToolCallItem(
                     name="file_edit",
                     args_preview=args_json,

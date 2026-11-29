@@ -1,10 +1,4 @@
-"""Translation of finished wire events into OutputChunks (coloring is decided here).
-
-Tool results are the exception to "one event, one line": a burst of finished tool
-calls folds into a single summary line (``tool_fold_chunk``), so a long run of tools
-does not push everything else out of the scrollback. The burst boundary is decided by
-the consumer (the REPL commits the fold when prose resumes or the turn ends).
-"""
+"""Translation of wire events into OutputChunks and tool-call summary labels."""
 
 from __future__ import annotations
 
@@ -25,24 +19,10 @@ from ..wire import (
 )
 from .theme import PALETTE
 
-# Tool outcome -> marker glyph. "ok" is the executed-and-succeeded case; the others
-# refine ``ToolCallCompleted.outcome`` / ``is_error``.
-_TOOL_MARKS = {"ok": "✓", "error": "✗", "declined": "⊘", "skipped": "⊘"}
-
-# Distinct tool names listed in a folded burst before the list is elided. Keeps the
-# summary near one terminal line for long tool chains.
+_TOOL_MARKS: dict[str, str] = {"ok": "✓", "error": "✗", "declined": "⊘", "skipped": "⊘"}
 _MAX_FOLD_NAMES = 6
 
-
-def tool_outcome(event: ToolCallCompleted) -> str:
-    """Map a settled tool call to its summary status."""
-    if event.outcome in ("declined", "skipped"):
-        return event.outcome
-    return "error" if event.is_error else "ok"
-
-
-# Arguments that best describe what a tool call is doing, in preference order.
-_SUMMARY_KEYS = (
+_SUMMARY_KEYS: tuple[str, ...] = (
     "command",
     "file_path",
     "path",
@@ -56,12 +36,20 @@ _SUMMARY_KEYS = (
 _SUMMARY_MAX_CELLS = 48
 
 
-def _one_line(text: str) -> str:
+def tool_outcome(event: ToolCallCompleted) -> str:
+    """Map a ToolCallCompleted event to its status token (``ok``, ``error``, ``declined``, ``skipped``)."""
+    if event.outcome in ("declined", "skipped"):
+        return event.outcome
+    return "error" if event.is_error else "ok"
+
+
+def _collapse_whitespace(text: str) -> str:
+    """Collapse consecutive whitespace in ``text`` to a single space."""
     return " ".join(text.split())
 
 
 def _summarize_args(args_preview: str, args_full: str) -> str:
-    """Pick the most informative argument value for a collapsed tool-call line."""
+    """Extract the most descriptive primary argument value for a compact tool title."""
     for raw in (args_full, args_preview):
         if not raw:
             continue
@@ -73,9 +61,9 @@ def _summarize_args(args_preview: str, args_full: str) -> str:
             for key in _SUMMARY_KEYS:
                 value = parsed.get(key)
                 if isinstance(value, str) and value.strip():
-                    return _one_line(value)[:_SUMMARY_MAX_CELLS]
+                    return _collapse_whitespace(value)[:_SUMMARY_MAX_CELLS]
         elif isinstance(parsed, str) and parsed.strip():
-            return _one_line(parsed)[:_SUMMARY_MAX_CELLS]
+            return _collapse_whitespace(parsed)[:_SUMMARY_MAX_CELLS]
     return ""
 
 
@@ -85,7 +73,7 @@ def format_tool_call(
     status: str,
     args_full: str = "",
 ) -> str:
-    """One compact title for a single tool call: ``✓ bash · rg -n foo``."""
+    """Format a single-line collapsible header for a finished tool call (e.g. ``✓ bash · rg foo``)."""
     mark = _TOOL_MARKS.get(status, "✓")
     summary = _summarize_args(args_preview, args_full)
     suffix = f" ({status})" if status in ("declined", "skipped") else ""
@@ -94,13 +82,7 @@ def format_tool_call(
 
 
 def format_tool_fold(items: list[tuple[str, str]]) -> str:
-    """One compact line for a burst of finished tool calls.
-
-    ``items`` is an ordered list of ``(tool_name, status)`` with status in
-    ``{"ok", "error", "declined", "skipped"}``. A single call keeps its own line
-    (``✓ bash``); a burst becomes ``✓ 7 tools: bash ×4, git_diff ×2, read_file``.
-    Repeated names are counted, distinct names capped at ``_MAX_FOLD_NAMES``.
-    """
+    """Format a compact summary line for a burst of ``(tool_name, status)`` pairs."""
     if not items:
         return ""
 
@@ -133,26 +115,22 @@ def format_tool_fold(items: list[tuple[str, str]]) -> str:
 
 
 def tool_fold_chunk(items: list[tuple[str, str]]) -> OutputChunk | None:
-    """Fold a burst of finished tool calls into one OutputChunk (None when empty)."""
+    """Wrap ``format_tool_fold(items)`` in an OutputChunk, or return None when empty."""
     line = format_tool_fold(items)
     return OutputChunk(line + "\n") if line else None
 
 
 def event_to_chunks(event: WireEvent) -> list[OutputChunk]:
-    """Translate one finished wire event into a list of OutputChunks (coloring decided here)."""
+    """Convert a non-streaming wire event into a list of display OutputChunks."""
     if isinstance(event, Line):
         return [OutputChunk(event.text + "\n", format="rich" if event.markup else "plain")]
     if isinstance(event, PromptEcho):
         return [render_user_prompt(event.text)]
     if isinstance(event, ToolCallCompleted):
-        # Single-call path (one-shot frontend / a lone call); the REPL folds bursts
-        # before they reach this function.
         chunk = tool_fold_chunk([(event.name, tool_outcome(event))])
         return [chunk] if chunk is not None else []
     if isinstance(event, DiffPreview):
         return [
-            # Paths are tool arguments: escape them so a bracket in a filename is
-            # rendered literally instead of being parsed as Rich markup.
             OutputChunk(f"\nDiff for {escape(event.path)}:", format="rich"),
             OutputChunk(render_diff(event.old, event.new, event.path) + "\n", format="rich"),
         ]
@@ -164,15 +142,11 @@ def event_to_chunks(event: WireEvent) -> list[OutputChunk]:
 
 
 def render_user_prompt(text: str) -> OutputChunk:
+    """Format a user prompt as a full-width highlighted OutputChunk."""
     normalized = text.rstrip()
     if not normalized.strip():
         return OutputChunk("")
     body = "\n".join(f" {line}" for line in normalized.splitlines())
-    # Bold white on dark grey, padded to the terminal width by the commit path.
-    # Fragments use Rich's inline style vocabulary, which the commit path hands to
-    # rich.text.Text as-is. The prompt echo ends with a single newline: the Live area
-    # adds the blank separator line before its spinner, so the visual gap is exactly
-    # one line.
     style = f"bold {PALETTE.fg} on {PALETTE.echo}"
     fragments: tuple[StyleAndText, ...] = ((style, body), ("", "\n"))
     return OutputChunk(body + "\n", fragments=fragments, full_width=True)

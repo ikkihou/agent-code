@@ -1,4 +1,4 @@
-"""Basic and miscellaneous tools: echo, system_date, ask_user_question."""
+"""Utility and user-interaction tools: echo, system_date, ask_user_question."""
 
 from __future__ import annotations
 
@@ -9,33 +9,27 @@ from .core import Tool, ToolContext
 
 
 def echo(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Return ``text`` verbatim."""
     return str(args.get("text", ""))
 
 
 def system_date(args: dict[str, Any], ctx: ToolContext) -> str:
-    # system_date exists because the model cannot see the system clock and has to ask
-    # the harness for it.
+    """Return the current local date, time, and timezone."""
     return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
 def _ask_user_question(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Handled by agent.py's intercept block -- the tool function itself never reads stdin.
-    The intercept block matches call.name == "ask_user_question", calls prompt_ui, and
-    feeds the answer back as the observation."""
-    prompt = args.get("prompt", "")
-    options = args.get("options", [])
-    if not prompt:
+    """Fallback handler for ``ask_user_question`` (normally intercepted by tool_execution)."""
+    if not args.get("prompt", ""):
         return "error: missing required argument 'prompt'"
+    options = args.get("options", [])
     if not options or not isinstance(options, list):
         return "error: options must be a non-empty list"
-    # The real interaction happens in agent.py's intercept block -- this is only a
-    # placeholder. The normal path never reaches here because the intercept block
-    # handles the call first.
     return "error: ask_user_question must be handled by the harness, not executed directly"
 
 
 def tools() -> list[Tool]:
-    """Registration metadata for this module's tools -- kept next to the implementation."""
+    """Return utility Tool definitions."""
     return [
         Tool(
             name="echo",

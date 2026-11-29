@@ -1,4 +1,4 @@
-"""File read/search tools: read_file, list_files, glob, grep."""
+"""File reading and search tools: read_file, list_files, glob, grep, project_tree."""
 
 from __future__ import annotations
 
@@ -19,13 +19,32 @@ from ..fs_safety import (
 )
 from .core import Tool, ToolContext
 
-# Absolute upper bound for ranged (offset/limit) reads. A ranged read still loads the
-# file into memory to number lines, so refuse anything past this to avoid an OOM on a
-# multi-GB file; whole-file reads remain capped by the smaller MAX_READ_BYTES.
 RANGED_READ_MAX_BYTES = 20 * 1024 * 1024
 
 
+def _read_ranged_lines(text: str, offset: Any, limit: Any) -> str:
+    """Slice ``text`` using 1-indexed ``offset`` and ``limit``, returning numbered lines."""
+    try:
+        start_line = int(offset) if offset is not None else 1
+        max_lines = int(limit) if limit is not None else None
+    except TypeError, ValueError:
+        return "error: offset/limit must be integers"
+    if start_line < 1:
+        return "error: offset must be >= 1 (1-indexed)"
+    if max_lines is not None and max_lines < 1:
+        return "error: limit must be >= 1"
+
+    lines = text.splitlines()
+    start = start_line - 1
+    if start >= len(lines):
+        return ""
+    end = None if max_lines is None else start + max_lines
+    numbered = [f"{start + 1 + i}\t{line}" for i, line in enumerate(lines[start:end])]
+    return truncate_output("\n".join(numbered))
+
+
 def read_file(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Read a text file inside cwd, supporting optional 1-indexed ``offset`` and ``limit``."""
     path_str = args.get("path", "")
     if not path_str:
         return "error: missing required argument 'path'"
@@ -43,42 +62,19 @@ def read_file(args: dict[str, Any], ctx: ToolContext) -> str:
                     f"{RANGED_READ_MAX_BYTES}; use grep or a smaller offset/limit"
                 )
         else:
-            # A whole-file read stays under the size cap.
             ensure_within_size(path)
-        # Source files may be GBK (common on Chinese Windows): read tolerantly over the
-        # candidate encodings to avoid a strict-UTF-8 UnicodeDecodeError, and avoid
-        # errors="replace" turning CJK text into garbage.
         text, _ = read_text_file(path)
     except (FileNotFoundError, IsADirectoryError, ValueError) as exc:
         return f"error: {exc}"
 
-    if not use_range:
-        # Record the version the model has seen: the basis for read-before-edit checks.
-        ctx.read_state.record(path, text)
-        return truncate_output(text)
-
-    try:
-        start_line = int(offset) if offset is not None else 1
-        max_lines = int(limit) if limit is not None else None
-    except TypeError, ValueError:
-        return "error: offset/limit must be integers"
-    if start_line < 1:
-        return "error: offset must be >= 1 (1-indexed)"
-    if max_lines is not None and max_lines < 1:
-        return "error: limit must be >= 1"
-
-    lines = text.splitlines()
-    start = start_line - 1
-    if start >= len(lines):
-        return ""
-    end = None if max_lines is None else start + max_lines
-    # Number every returned line so the model can reference absolute line numbers.
-    numbered = [f"{start + 1 + i}\t{line}" for i, line in enumerate(lines[start:end])]
     ctx.read_state.record(path, text)
-    return truncate_output("\n".join(numbered))
+    if not use_range:
+        return truncate_output(text)
+    return _read_ranged_lines(text, offset, limit)
 
 
 def list_files(args: dict[str, Any], ctx: ToolContext) -> str:
+    """List immediate directory entries under ``path`` (directories first)."""
     path_str = args.get("path", ".")
     try:
         base = resolve_in_cwd(ctx.cwd, path_str)
@@ -96,6 +92,7 @@ def list_files(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def glob(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Find files matching ``pattern`` under cwd, sorted by modification time (newest first)."""
     pattern = args.get("pattern", "")
     if not pattern:
         return "error: missing required argument 'pattern'"
@@ -109,15 +106,14 @@ def glob(args: dict[str, Any], ctx: ToolContext) -> str:
             matches.append(path)
     except NotImplementedError as exc:
         return f"error: {exc}"
-    # Sort by descending mtime so recently modified files come first.
-    matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    matches = matches[:200]
 
-    lines = [str(p.relative_to(ctx.cwd)) for p in matches]
+    matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    lines = [str(p.relative_to(ctx.cwd)) for p in matches[:200]]
     return truncate_output("\n".join(lines) or "(no matches)")
 
 
 def grep(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Search file contents by regular expression using ripgrep or a Python fallback."""
     pattern = args.get("pattern", "")
     if not pattern:
         return "error: missing required argument 'pattern'"
@@ -130,8 +126,6 @@ def grep(args: dict[str, Any], ctx: ToolContext) -> str:
     except ValueError as exc:
         return f"error: {exc}"
 
-    # Use ripgrep when the system has it -- an order of magnitude faster; otherwise
-    # fall back to pure Python.
     if shutil.which("rg"):
         return _grep_ripgrep(pattern, base, glob_arg, ignore_case, ctx)
     return _grep_python(pattern, base, glob_arg, ignore_case, ctx)
@@ -144,29 +138,20 @@ def _grep_ripgrep(
     ignore_case: bool,
     ctx: ToolContext,
 ) -> str:
-    # ripgrep parses .gitignore and skips VCS directories itself; we only append the
-    # custom skip patterns.
-    args: list[str] = ["rg", "--line-number", "--no-heading", "--max-columns", "500"]
+    """Run ``rg`` and relativize matched file paths to ``ctx.cwd``."""
+    cmd: list[str] = ["rg", "--line-number", "--no-heading", "--max-columns", "500"]
     if ignore_case:
-        args.append("-i")
+        cmd.append("-i")
     for name in ctx.skip_policy.skip_dirs:
-        args.extend(["--glob", f"!{name}/**"])
+        cmd.extend(["--glob", f"!{name}/**"])
     if glob_arg:
-        args.extend(["--glob", glob_arg])
-    args.append(pattern)
-    # rg needs absolute paths for --glob's relative rules to be predictable; but
-    # before returning to the model we strip the absolute prefix from every line to
-    # save tokens and stay consistent with _grep_python.
-    args.append(str(base))
+        cmd.extend(["--glob", glob_arg])
+    cmd.extend([pattern, str(base)])
     try:
-        # No text=True: that decodes with the system default (GBK on Windows) and a
-        # UnicodeDecodeError on UTF-8 content. Read bytes and decode ourselves.
-        proc = subprocess.run(args, capture_output=True, timeout=30)
+        proc = subprocess.run(cmd, capture_output=True, timeout=30)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return f"error: {exc}"
 
-    # ripgrep exits with code 1 when nothing matches; that is not an error. Only
-    # stderr signals a real failure.
     if proc.returncode not in (0, 1):
         stderr_text = decode_subprocess_output(proc.stderr)
         return f"error: rg: {stderr_text.strip() or proc.returncode}"
@@ -175,9 +160,7 @@ def _grep_ripgrep(
 
 
 def _relativize_rg_output(stdout: str, cwd: Path) -> str:
-    # rg emits lines like "/abs/path:lineno:content". Lines under the cwd prefix are
-    # rewritten to relative paths; the rest (rare) are kept as-is so no diagnostic
-    # information the model might need gets swallowed.
+    """Strip the ``<cwd>/`` prefix from ripgrep output lines."""
     cwd_prefix = f"{cwd}/"
     lines = [
         line[len(cwd_prefix) :] if line.startswith(cwd_prefix) else line
@@ -193,6 +176,7 @@ def _grep_python(
     ignore_case: bool,
     ctx: ToolContext,
 ) -> str:
+    """Pure-Python regex search fallback when ``rg`` is not installed."""
     flags = re.IGNORECASE if ignore_case else 0
     try:
         regex = re.compile(pattern, flags)
@@ -208,9 +192,8 @@ def _grep_python(
                 if not path.is_file():
                     continue
                 rel = path.relative_to(ctx.cwd)
-                if should_skip(rel, ctx.skip_policy):
-                    continue
-                candidates.append(path)
+                if not should_skip(rel, ctx.skip_policy):
+                    candidates.append(path)
         except NotImplementedError as exc:
             return f"error: {exc}"
 
@@ -218,11 +201,8 @@ def _grep_python(
     for path in candidates:
         try:
             ensure_text_file(path)
-        except ValueError:
-            continue
-        try:
             text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except ValueError, OSError:
             continue
         rel = path.relative_to(ctx.cwd)
         for lineno, line in enumerate(text.splitlines(), start=1):
@@ -232,6 +212,7 @@ def _grep_python(
 
 
 def project_tree(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Render an indented directory tree of ``ctx.cwd`` up to ``max_depth``."""
     max_depth = int(args.get("max_depth", 3))
     max_nodes = 200
     lines: list[str] = [f"{ctx.cwd.name}/"]
@@ -266,7 +247,7 @@ def project_tree(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def tools() -> list[Tool]:
-    """Registration metadata for this module's tools -- kept next to the implementation."""
+    """Return read and search Tool definitions."""
     return [
         Tool(
             name="read_file",

@@ -1,12 +1,4 @@
-"""Startup header with a small ASCII xiaolongbao logo.
-
-Pi-style compact header: the mascot in the left gutter, then the wordmark, the
-working directory, key hints and an optional base URL. No box -- the header reads as
-plain text so it blends into the transcript and costs no side borders.
-
-The chunk's ``text`` stays ANSI-free so transcripts and plain consumers are unaffected;
-styling lives in ``fragments``.
-"""
+"""Startup header rendering with ASCII mascot, project path, and keybind hints."""
 
 from __future__ import annotations
 
@@ -20,19 +12,11 @@ from ..output import OutputChunk, StyleAndText
 from .textfit import clip_fragments, display_path, middle_truncate
 from .theme import PALETTE
 
-# ---------------------------------------------------------------------------
-# Logo art
-# ---------------------------------------------------------------------------
-
-_BAO = (
+_BAO: tuple[str, ...] = (
     "  .-^-.",
     " /     \\",
     " \\_____/",
 )
-
-# ---------------------------------------------------------------------------
-# Palette (Rich inline vocabulary, same as the rest of the UI)
-# ---------------------------------------------------------------------------
 
 _STYLE_ACCENT = f"bold {PALETTE.accent}"
 _STYLE_PROJECT = f"bold {PALETTE.accent}"
@@ -44,7 +28,8 @@ _STYLE_HINT = PALETTE.muted
 _STYLE_NOISE = PALETTE.faint
 
 
-def _columns() -> int:
+def _terminal_columns() -> int:
+    """Return the current terminal column count (defaulting to 80)."""
     return shutil.get_terminal_size((80, 24)).columns
 
 
@@ -56,26 +41,18 @@ def build_banner(
     *,
     gutter: int = 0,
 ) -> OutputChunk:
-    """Render the mascot beside startup info and key hints (fixed, clipped rows).
-
-    ``gutter`` is the number of columns the frontend leaves blank on *each* side of a
-    committed block, so the header is clipped to the block width instead of wrapping
-    inside an inset log.
-    """
-    columns = _columns()
+    """Build the startup banner OutputChunk clipped to fit the current terminal width."""
+    columns = _terminal_columns()
     logo_width = max(cell_len(line) for line in _BAO)
     content_width = max(1, columns - 2 * gutter - logo_width - 2)
 
     path = middle_truncate(display_path(cwd), max(8, content_width))
     cut = max(path.rfind("/"), path.rfind("\\"))
-    path_fragments: list[StyleAndText]
-    if cut < 0:
-        path_fragments = [(_STYLE_PROJECT, path)]
-    else:
-        path_fragments = [
-            (_STYLE_LABEL, path[: cut + 1]),
-            (_STYLE_PROJECT, path[cut + 1 :]),
-        ]
+    path_fragments: list[StyleAndText] = (
+        [(_STYLE_PROJECT, path)]
+        if cut < 0
+        else [(_STYLE_LABEL, path[: cut + 1]), (_STYLE_PROJECT, path[cut + 1 :])]
+    )
     head: list[StyleAndText] = [
         (_STYLE_ACCENT, "agent-code"),
         (_STYLE_NOISE, "  "),
@@ -99,18 +76,9 @@ def build_banner(
         (_STYLE_HINT, " mode"),
     ]
 
-    rows: list[list[StyleAndText]] = [
-        head,
-        path_fragments,
-        hints,
-    ]
+    rows: list[list[StyleAndText]] = [head, path_fragments, hints]
     if base_url:
-        rows.append(
-            [
-                (_STYLE_LABEL, "base_url "),
-                (_STYLE_VALUE, base_url),
-            ]
-        )
+        rows.append([(_STYLE_LABEL, "base_url "), (_STYLE_VALUE, base_url)])
 
     fragments: list[StyleAndText] = []
     for index, row in enumerate(rows):

@@ -1,12 +1,4 @@
-"""Bottom status-bar text (permission mode · cwd · git · context · model).
-
-The fragment styles carry the REPL's class tokens (``class:mode.*`` / ``class:seg.*`` /
-``class:ctx.*``); the frontend maps those tokens to concrete colors and the widget
-paints the row background.
-
-Layout follows Pi's footer: identity on the left, context usage in the middle and the
-model right-aligned when the terminal is wide enough.
-"""
+"""Bottom status bar fragment assembly (mode · cwd · git · context usage · model)."""
 
 from __future__ import annotations
 
@@ -23,14 +15,14 @@ from .textfit import (
     visible_width,
 )
 
-_MODE_LABELS = {
+_MODE_LABELS: dict[str, str] = {
     "default": "default",
     "acceptEdits": "accept edits",
     "plan": "plan",
     "fullAccess": "full access",
 }
 
-_MODE_TOKENS = {
+_MODE_TOKENS: dict[str, str] = {
     "default": "mode.default",
     "acceptEdits": "mode.edits",
     "plan": "mode.plan",
@@ -40,30 +32,33 @@ _MODE_TOKENS = {
 _CWD_MAX_CELLS = 40
 
 
-def _fmt_k(tokens: int) -> str:
-    """Format a token count compactly: 131072 -> "131K", 950 -> "0.9K"."""
+def _format_token_count(tokens: int) -> str:
+    """Format a token count compactly (e.g. ``131072`` -> ``"131K"``, ``950`` -> ``"0.9K"``)."""
     if tokens >= 100_000 or tokens % 1000 == 0:
         return f"{tokens // 1000}K"
     return f"{tokens / 1000:.1f}K"
 
 
-def _style(token: str) -> str:
+def _toolbar_style(token: str) -> str:
+    """Wrap a semantic segment token in the status bar's class prefix."""
     return f"class:bottom-toolbar class:{token}"
 
 
 def _cwd_fragments(cwd: Path) -> list[StyleAndText]:
+    """Build styled path fragments with the leaf project directory highlighted."""
     text = middle_truncate(display_path(cwd), _CWD_MAX_CELLS)
     cut = max(text.rfind("/"), text.rfind("\\"))
     if cut < 0:
-        return [(_style("seg.project"), text)]
+        return [(_toolbar_style("seg.project"), text)]
     prefix, name = text[: cut + 1], text[cut + 1 :]
-    fragments: list[StyleAndText] = [(_style("seg.cwd"), prefix)]
+    fragments: list[StyleAndText] = [(_toolbar_style("seg.cwd"), prefix)]
     if name:
-        fragments.append((_style("seg.project"), name))
+        fragments.append((_toolbar_style("seg.project"), name))
     return fragments
 
 
 def _context_fragments(state: RuntimeState) -> list[StyleAndText]:
+    """Build context budget progress bar fragments when a live budget is present."""
     budget = state.context_budget
     if budget is None:
         return []
@@ -75,21 +70,27 @@ def _context_fragments(state: RuntimeState) -> list[StyleAndText]:
     else:
         token = "seg.ctx"
     bar = ratio_bar(ratio, width=10)
-    return [(_style(token), f"  {bar} ({_fmt_k(budget.window_tokens)})")]
+    return [(_toolbar_style(token), f"  {bar} ({_format_token_count(budget.window_tokens)})")]
 
 
 def _model_fragments(state: RuntimeState) -> list[StyleAndText]:
+    """Build right-aligned ``provider/model`` fragments."""
     fragments: list[StyleAndText] = []
     if state.provider:
-        fragments.append((_style("seg.provider"), state.provider))
-        fragments.append((_style("seg.sep"), "/"))
-    fragments.append((_style("seg.model"), state.model))
+        fragments.append((_toolbar_style("seg.provider"), state.provider))
+        fragments.append((_toolbar_style("seg.sep"), "/"))
+    fragments.append((_toolbar_style("seg.model"), state.model))
     return fragments
 
 
-def _align(left: list[StyleAndText], right: list[StyleAndText], width: int) -> list[StyleAndText]:
+def _align_segments(
+    left: list[StyleAndText],
+    right: list[StyleAndText],
+    width: int,
+) -> list[StyleAndText]:
+    """Join ``left`` and ``right`` fragment lists, right-aligning ``right`` within ``width``."""
     if width <= 0:
-        return [*left, (_style("seg.gap"), "  "), *right]
+        return [*left, (_toolbar_style("seg.gap"), "  "), *right]
 
     left_width = visible_width(left)
     right_width = visible_width(right)
@@ -98,12 +99,12 @@ def _align(left: list[StyleAndText], right: list[StyleAndText], width: int) -> l
 
     gap = width - left_width - right_width
     if gap >= 1:
-        return [*left, (_style("seg.gap"), " " * gap), *right]
+        return [*left, (_toolbar_style("seg.gap"), " " * gap), *right]
 
     room = width - left_width - 1
     if room <= 0:
         return left
-    return [*left, (_style("seg.gap"), " "), *clip_fragments(right, room)]
+    return [*left, (_toolbar_style("seg.gap"), " "), *clip_fragments(right, room)]
 
 
 def bottom_toolbar(
@@ -113,19 +114,19 @@ def bottom_toolbar(
     git: GitInfo | None = None,
     width: int = 0,
 ) -> list[StyleAndText]:
-    """Bottom status bar: mode, cwd, git, context usage and right-aligned model."""
+    """Build styled text fragments for the bottom status bar."""
     mode_key = state.permission_mode if state.permission_mode in _MODE_LABELS else "default"
     mode = _MODE_LABELS[mode_key]
     mode_token = _MODE_TOKENS[mode_key]
 
-    left: list[StyleAndText] = [(_style(mode_token), f" {mode} ")]
+    left: list[StyleAndText] = [(_toolbar_style(mode_token), f" {mode} ")]
     if cwd is not None:
-        left.append((_style("seg.sep"), " "))
+        left.append((_toolbar_style("seg.sep"), " "))
         left.extend(_cwd_fragments(cwd))
     if git is not None and git.branch:
-        left.append((_style("seg.branch"), f"  git:{git.branch}"))
+        left.append((_toolbar_style("seg.branch"), f"  git:{git.branch}"))
         if git.dirty:
-            left.append((_style("seg.branch.dirty"), "*"))
+            left.append((_toolbar_style("seg.branch.dirty"), "*"))
     left.extend(_context_fragments(state))
 
-    return _align(left, _model_fragments(state), width)
+    return _align_segments(left, _model_fragments(state), width)

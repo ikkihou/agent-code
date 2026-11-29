@@ -21,6 +21,7 @@ def test_confirm_command_uses_structured_request_for_interactive_asker() -> None
             "type": "confirm",
             "message": "Run this command?",
             "default": False,
+            "header": "⏸ bash echo hi — waiting for approval",
             "detail": "echo hi",
         }
     ]
@@ -61,6 +62,7 @@ def test_confirm_edit_passes_detail_in_request() -> None:
             "type": "confirm",
             "message": "Apply this edit to a.py?",
             "default": False,
+            "header": "⏸ diff a.py — waiting for approval",
             "detail": "--- a/a.py\n+++ b/a.py\n",
         }
     ]

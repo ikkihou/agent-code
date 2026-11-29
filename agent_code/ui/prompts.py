@@ -1,48 +1,43 @@
-"""Rendering and option building for prompt (confirm/choice) requests.
-
-Pure functions that turn the worker's structured ``PromptRequest`` into:
-- ``render_prompt_request``: Live-area preview body (diff, command, plan panel);
-- ``prompt_for_request``: the question header shown in ``QuestionLine``;
-- ``prompt_options``: the ``(hotkey, label)`` choices and default index for ``OptionList``.
-"""
+"""Prompt request formatting and modal approval/choice controller for the REPL."""
 
 from __future__ import annotations
 
-from ..runtime import PromptRequest
+import queue
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from rich.text import Text
+from textual.widgets import OptionList
+from textual.widgets.option_list import Option
+
+from ..output import OutputChunk
+from ..runtime import PromptRequest, RuntimeState
+from .live import LiveArea, cap_preview_lines
+from .theme import PALETTE
+from .widgets import QuestionLine
 
 
-def render_prompt_request(request: PromptRequest) -> str:
-    """Content shown in the Live area *above* the question line: diff, command, or plan
-    panel (``body`` / ``detail``).
-
-    Selectable options are rendered in the interactive ``OptionList`` (via
-    ``prompt_options``), and the question title lives in ``QuestionLine`` (via
-    ``prompt_for_request``), so neither is repeated here.
-    """
+def format_prompt_preview(request: PromptRequest) -> str:
+    """Format the approval header and diff/command/plan body shown in the Live area."""
     parts: list[str] = []
-
-    body = str(request.get("body") or "")
-    if body:
-        parts.append(body.rstrip())
-
-    detail = str(request.get("detail") or "")
-    if detail:
-        parts.append(detail.rstrip())
-
+    for key in ("header", "body", "detail"):
+        value = str(request.get(key) or "").rstrip()
+        if value:
+            parts.append(value)
     return "\n".join(parts).rstrip() + ("\n" if parts else "")
 
 
-def prompt_for_request(request: PromptRequest) -> str:
-    """The single-line question header shown in ``QuestionLine`` above the option menu."""
+def format_prompt_question(request: PromptRequest) -> str:
+    """Format the single-line question header displayed in ``QuestionLine``."""
     if request.get("type") == "choice":
         question = str(request.get("question") or "Choose:")
         return f" {question}"
-    message = str(request.get("message") or "Confirm?")
-    return f"{message}"
+    return str(request.get("message") or "Confirm?")
 
 
-def prompt_options(request: PromptRequest) -> tuple[list[tuple[str, str]], int]:
-    """Return ``([(hotkey, label), ...], default_index)`` for the interactive menu."""
+def build_prompt_options(request: PromptRequest) -> tuple[list[tuple[str, str]], int]:
+    """Return ``([(hotkey, label), ...], default_index)`` for a confirm or choice request."""
     if request.get("type") == "choice":
         labels = [str(label) for label in (request.get("labels") or [])]
         options = [(str(i), label) for i, label in enumerate(labels, 1)]
@@ -58,3 +53,147 @@ def prompt_options(request: PromptRequest) -> tuple[list[tuple[str, str]], int]:
     ]
     default_index = 0 if bool(request.get("default", False)) else 1
     return options, default_index
+
+
+def format_prompt_option(hotkey: str, description: str) -> Text:
+    """Format an interactive confirm/choice option with a highlighted shortcut key."""
+    label = Text()
+    label.append(f" {hotkey} ", style=f"bold {PALETTE.warning}")
+    label.append(f" {description}", style=PALETTE.fg)
+    return label
+
+
+def format_prompt_answer(request: PromptRequest, answer: str) -> OutputChunk:
+    """Format the settled question and user answer for the conversation log."""
+    if request.get("type") == "choice":
+        question = str(request.get("question") or "Choose")
+    else:
+        question = str(request.get("message") or "Confirm")
+    return OutputChunk(f"? {question} → {answer}\n")
+
+
+@dataclass
+class PendingPrompt:
+    """Active confirmation or choice request awaiting user input on the UI thread."""
+
+    request: PromptRequest
+    result_queue: queue.Queue[Any]
+    was_turn_active: bool = False
+
+
+class ApprovalController:
+    """Manages interactive confirm/choice modal prompts in the REPL."""
+
+    def __init__(
+        self,
+        state: RuntimeState,
+        live: LiveArea,
+        question_line: QuestionLine,
+        menu: OptionList,
+        on_change: Callable[[OutputChunk | None], None],
+    ) -> None:
+        self._state = state
+        self._live = live
+        self._question_line = question_line
+        self._menu = menu
+        self._on_change = on_change
+        self.pending: PendingPrompt | None = None
+
+    @property
+    def is_active(self) -> bool:
+        """Return True while a confirm or choice prompt is awaiting an answer."""
+        return self.pending is not None
+
+    def begin(self, request: PromptRequest, result_queue: queue.Queue[Any]) -> None:
+        """Open the interactive option menu and display the question and Live preview."""
+        self.pending = PendingPrompt(
+            request=request,
+            result_queue=result_queue,
+            was_turn_active=self._live.turn_active,
+        )
+        preview = format_prompt_preview(request).rstrip().splitlines()
+        self._live.pending_preview = cap_preview_lines(preview)
+        self._live.turn_active = False
+
+        options, default_idx = build_prompt_options(request)
+        self._menu.clear_options()
+        self._menu.add_options(
+            [
+                Option(format_prompt_option(hotkey, label), id=f"prompt-{i}")
+                for i, (hotkey, label) in enumerate(options)
+            ]
+        )
+        self._menu.highlighted = default_idx
+        self._menu.display = True
+        self._question_line.update(
+            Text(format_prompt_question(request), style=f"bold {PALETTE.accent}")
+        )
+        self._on_change(None)
+
+    def resolve(self, option_index: int) -> None:
+        """Settle the active prompt with ``option_index`` and restore the UI state."""
+        if self.pending is None:
+            return
+        pending = self.pending
+        request = pending.request
+        result_queue = pending.result_queue
+
+        if request.get("type") == "choice":
+            labels = [str(label) for label in (request.get("labels") or [])]
+            if 0 <= option_index < len(labels):
+                result_queue.put(str(option_index + 1))
+                answer = labels[option_index]
+            else:
+                result_queue.put("0")
+                answer = "skip"
+        elif option_index == 0:
+            result_queue.put(True)
+            answer = "yes"
+        elif option_index == 2:
+            self._state.permission_mode = "acceptEdits"
+            result_queue.put(True)
+            answer = "yes (accept edits)"
+        else:
+            result_queue.put(False)
+            answer = "no"
+
+        answer_chunk = format_prompt_answer(request, answer)
+        self.pending = None
+        self._live.pending_preview = []
+        self._live.turn_active = pending.was_turn_active
+        self._menu.display = False
+        self._question_line.update(Text())
+        self._on_change(answer_chunk)
+
+    def handle_key(self, key: str) -> bool:
+        """Intercept all keys while a confirm/choice prompt is active."""
+        if self.pending is None:
+            return False
+        request = self.pending.request
+
+        if key in ("up", "k"):
+            self._menu.action_cursor_up()
+            return True
+        if key in ("down", "j"):
+            self._menu.action_cursor_down()
+            return True
+        if key == "enter":
+            highlighted = self._menu.highlighted
+            self.resolve(0 if highlighted is None else highlighted)
+            return True
+
+        if request.get("type") == "choice":
+            labels = list(request.get("labels") or [])
+            if key in ("escape", "0"):
+                self.resolve(len(labels))
+            elif len(key) == 1 and key.isdigit() and 1 <= int(key) <= len(labels):
+                self.resolve(int(key) - 1)
+            return True
+
+        if key in ("y", "Y"):
+            self.resolve(0)
+        elif key in ("n", "N", "escape"):
+            self.resolve(1)
+        elif key in ("a", "A"):
+            self.resolve(2)
+        return True

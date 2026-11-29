@@ -1,11 +1,4 @@
-"""Textual widgets for the agent REPL: prompt input, live panel, status bar.
-
-The committed conversation is a ``BlockLog`` (see ``blocks.py``): a VerticalScroll of
-static text blocks and foldable thinking/tool blocks. The in-progress area maps to a
-``LivePanel`` (spinner / streaming tail / pending preview), alongside a ``PromptInput``
-(multiline input, Enter submits, Ctrl+J inserts a newline) and a ``StatusBar``.
-Completion is handled by the app through a separate ``OptionList``.
-"""
+"""Textual widgets for the REPL: PromptInput, LivePanel, QuestionLine, StatusBar, HintBar."""
 
 from __future__ import annotations
 
@@ -25,32 +18,30 @@ from .paste import PasteCache, is_oversized_paste
 from .render import render_status
 from .theme import PALETTE
 
+_MODE_CLASSES: dict[str, str] = {
+    "default": "mode-default",
+    "acceptEdits": "mode-edits",
+    "plan": "mode-plan",
+    "fullAccess": "mode-full",
+}
+
 
 class PromptInput(TextArea):
-    """Multiline input line. Enter submits; Ctrl+J / Alt+Enter insert a newline.
-
-    ``ctrl+c`` is re-bound here (priority=True) to abort instead of TextArea's default
-    "copy", so a running turn can always be interrupted from the input. Mouse copy is
-    still available via Super+C (the terminal's native copy, not this binding).
-
-    When the app installs a ``completion_handler``, the arrow keys / Tab / Escape are
-    offered to it first while a completion menu is open, so the input keeps focus and
-    typing keeps refining the menu.
-    """
+    """Multiline prompt editor (Enter submits, Ctrl+J/Alt+Enter/Shift+Enter inserts newline)."""
 
     BINDINGS = [
         Binding("ctrl+c", "abort_input", "abort turn", priority=True, show=False),
     ]
 
     class Submitted(Message):
-        """The user pressed Enter with non-empty input."""
+        """Posted when the user presses Enter to submit the current prompt."""
 
         def __init__(self, text: str) -> None:
             self.text = text
             super().__init__()
 
     class Abort(Message):
-        """The user pressed Ctrl+C inside the input box."""
+        """Posted when the user presses Ctrl+C inside the input box."""
 
     def __init__(
         self,
@@ -78,7 +69,7 @@ class PromptInput(TextArea):
         self._draft: str = ""
 
     def record_history(self, text: str) -> None:
-        """Record a submitted prompt in the session history and reset recall state."""
+        """Append a non-empty submitted prompt to session recall history."""
         cleaned = text.strip()
         if cleaned and (not self._history or self._history[-1] != cleaned):
             self._history.append(cleaned)
@@ -86,19 +77,38 @@ class PromptInput(TextArea):
         self._draft = ""
 
     def _load_history_entry(self, text: str) -> None:
+        """Load ``text`` into the editor and move the cursor to the end."""
         self.load_text(text)
         lines = text.split("\n")
         self.move_cursor((len(lines) - 1, len(lines[-1])))
 
+    def _recall_previous_history(self) -> bool:
+        """Recall the previous submitted prompt when on the first line; return True if handled."""
+        if not self._history or self.cursor_location[0] != 0:
+            return False
+        if self._history_index is None:
+            self._draft = self.text
+            self._history_index = len(self._history) - 1
+        elif self._history_index > 0:
+            self._history_index -= 1
+        self._load_history_entry(self._history[self._history_index])
+        return True
+
+    def _recall_next_history(self) -> bool:
+        """Recall the next submitted prompt or unsubmitted draft when on the last line."""
+        if self._history_index is None or self.cursor_location[0] < self.document.line_count - 1:
+            return False
+        if self._history_index < len(self._history) - 1:
+            self._history_index += 1
+            self._load_history_entry(self._history[self._history_index])
+        else:
+            self._history_index = None
+            self._load_history_entry(self._draft)
+        return True
+
     def set_permission_mode(self, mode: str) -> None:
-        """Tint the border after the active permission mode (Pi's editor affordance)."""
-        classes = {
-            "default": "mode-default",
-            "acceptEdits": "mode-edits",
-            "plan": "mode-plan",
-            "fullAccess": "mode-full",
-        }
-        new_class = classes.get(mode, "mode-default")
+        """Update the CSS border class to reflect the active permission mode."""
+        new_class = _MODE_CLASSES.get(mode, "mode-default")
         if self._mode_class == new_class:
             return
         if self._mode_class is not None:
@@ -107,49 +117,27 @@ class PromptInput(TextArea):
         self._mode_class = new_class
 
     async def _on_key(self, event: Key) -> None:
-        # TextArea's own _on_key inserts "\n" on Enter and lets Ctrl+J fall through.
-        # Override both to separate "submit" from "newline".
+        """Route keys through modal prompt, completion, history recall, submit, or newline."""
         key = event.key
         if self.prompt_key_handler is not None and self.prompt_key_handler(key):
             event.stop()
             event.prevent_default()
             return
-        if self.completion_handler is not None and key in (
-            "up",
-            "down",
-            "tab",
-            "escape",
-            "enter",
-        ):
-            # While the completion menu is open, Enter accepts the highlighted
-            # suggestion instead of submitting the half-typed command.
-            if self.completion_handler(key):
-                event.stop()
-                event.prevent_default()
-                return
-        if key == "up" and self._history and self.cursor_location[0] == 0:
-            event.stop()
-            event.prevent_default()
-            if self._history_index is None:
-                self._draft = self.text
-                self._history_index = len(self._history) - 1
-            elif self._history_index > 0:
-                self._history_index -= 1
-            self._load_history_entry(self._history[self._history_index])
-            return
         if (
-            key == "down"
-            and self._history_index is not None
-            and self.cursor_location[0] >= self.document.line_count - 1
+            self.completion_handler is not None
+            and key in ("up", "down", "tab", "escape", "enter")
+            and self.completion_handler(key)
         ):
             event.stop()
             event.prevent_default()
-            if self._history_index < len(self._history) - 1:
-                self._history_index += 1
-                self._load_history_entry(self._history[self._history_index])
-            else:
-                self._history_index = None
-                self._load_history_entry(self._draft)
+            return
+        if key == "up" and self._recall_previous_history():
+            event.stop()
+            event.prevent_default()
+            return
+        if key == "down" and self._recall_next_history():
+            event.stop()
+            event.prevent_default()
             return
         if key == "enter":
             event.stop()
@@ -164,6 +152,7 @@ class PromptInput(TextArea):
         await super()._on_key(event)
 
     async def _on_paste(self, event: Paste) -> None:
+        """Replace oversized bracketed pastes with a compact placeholder token."""
         if self.paste_cache is not None and is_oversized_paste(event.text):
             event.stop()
             event.prevent_default()
@@ -185,18 +174,19 @@ class PromptInput(TextArea):
         _sync_terminal_cursor(self, False)
 
     def action_abort_input(self) -> None:
+        """Post an Abort message when Ctrl+C is pressed."""
         self.post_message(self.Abort())
 
 
 def _sync_terminal_cursor(widget: TextArea, visible: bool) -> None:
-    """Ask the app to show/hide the terminal's own cursor (used for IME anchoring)."""
+    """Show or hide the terminal hardware cursor for IME composition window anchoring."""
     set_cursor = getattr(widget.app, "set_terminal_cursor", None)
     if set_cursor is not None:
         set_cursor(visible)
 
 
 class LivePanel(Static):
-    """In-progress content: spinner, streaming tail, pending preview."""
+    """Displays in-progress turn state: spinner, streaming tail, and pending preview."""
 
     def __init__(
         self,
@@ -210,7 +200,7 @@ class LivePanel(Static):
 
 
 class QuestionLine(Static):
-    """The one-line pending question (confirm/choice), empty when idle."""
+    """Displays the single-line pending approval or choice question."""
 
     def __init__(
         self,
@@ -224,10 +214,8 @@ class QuestionLine(Static):
 
 
 class StatusBar(Static):
-    """Bottom status bar: mode · cwd · git · context usage · model."""
+    """Bottom status bar showing permission mode, cwd, Git status, context usage, and model."""
 
-    # A git probe runs two short-lived processes; throttle it instead of doing it on
-    # every streamed batch.
     GIT_TTL = 2.0
 
     def __init__(
@@ -257,6 +245,7 @@ class StatusBar(Static):
         self.call_after_refresh(self.refresh_status)
 
     def refresh_status(self) -> None:
+        """Re-render the status bar, refreshing cached Git info when ``GIT_TTL`` expires."""
         now = time.monotonic()
         if now - self._git_at >= self.GIT_TTL:
             self._git = read_git(self._cwd)
@@ -275,7 +264,7 @@ class StatusBar(Static):
 
 
 class HintBar(Static):
-    """One dim line of key hints, Pi-style, under the prompt."""
+    """Single-line keybind hint bar below the prompt input."""
 
     HINTS: tuple[tuple[str, str], ...] = (
         ("esc", "interrupt"),
@@ -305,6 +294,7 @@ class HintBar(Static):
 
     @classmethod
     def _render_hints(cls) -> Text:
+        """Format ``HINTS`` into a styled Rich ``Text`` line."""
         text = Text()
         for index, (key, description) in enumerate(cls.HINTS):
             if index:

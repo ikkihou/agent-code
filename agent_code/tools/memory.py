@@ -1,19 +1,20 @@
-"""Long-term memory tools: memory_write, memory_recall."""
+"""Cross-session memory tools: memory_write, memory_recall."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from ..memdir.store import recall_memory, write_memory
+from ..memdir.types import MEMORY_TYPES
 from .core import Tool, ToolContext
 
 
 def _memory_write(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Write one long-term memory -- a thin wrapper over the tool function."""
+    """Persist a categorized memory entry under ``.agent/memory/``."""
     mem_type = args.get("type", "")
     title = args.get("title", "")
     body = args.get("body", "")
-    if mem_type not in ("user", "feedback", "project", "reference"):
+    if mem_type not in MEMORY_TYPES:
         return "error: type must be one of: user, feedback, project, reference"
     if not title:
         return "error: missing required argument 'title'"
@@ -27,7 +28,7 @@ def _memory_write(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _memory_recall(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Keyword search over long-term memory -- a thin wrapper over the tool function."""
+    """Search cross-session memories by keywords and format matching snippets."""
     query = args.get("query", "")
     top_k = int(args.get("top_k", 5))
     if not query:
@@ -36,20 +37,24 @@ def _memory_recall(args: dict[str, Any], ctx: ToolContext) -> str:
         entries = recall_memory(ctx.cwd, query, top_k=top_k)
         if not entries:
             return "(no matching memories found)"
-        lines = []
-        for e in entries:
-            snippet = e.body[:200] + ("..." if len(e.body) > 200 else "")
-            lines.append(f"## [{e.mem_type}] {e.title}")
-            lines.append(f"  file: {e.file_path}")
-            lines.append(f"  {snippet}")
-            lines.append("")
+        lines: list[str] = []
+        for entry in entries:
+            snippet = entry.body[:200] + ("..." if len(entry.body) > 200 else "")
+            lines.extend(
+                [
+                    f"## [{entry.mem_type}] {entry.title}",
+                    f"  file: {entry.file_path}",
+                    f"  {snippet}",
+                    "",
+                ]
+            )
         return "\n".join(lines)
     except Exception as exc:
         return f"error: {exc}"
 
 
 def tools() -> list[Tool]:
-    """Registration metadata for this module's tools -- kept next to the implementation."""
+    """Return memory Tool definitions."""
     return [
         Tool(
             name="memory_write",
@@ -64,7 +69,7 @@ def tools() -> list[Tool]:
                 "properties": {
                     "type": {
                         "type": "string",
-                        "enum": ["user", "feedback", "project", "reference"],
+                        "enum": list(MEMORY_TYPES),
                         "description": "Memory category.",
                     },
                     "title": {

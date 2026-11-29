@@ -1,9 +1,4 @@
-"""Terminal-width helpers shared by the banner, footer and hint widgets.
-
-Rendering is measured in terminal cells, not code points: CJK glyphs, emoji and
-combining marks all change the displayed width. The helpers here are ANSI-free and
-work on the same ``(style, text)`` fragments the rest of the UI uses.
-"""
+"""Terminal-cell width measurement, text clipping, and path shortening helpers."""
 
 from __future__ import annotations
 
@@ -16,8 +11,25 @@ from rich.text import Text
 from ..output import StyleAndText
 
 
+def fit_width(text: str, columns: int) -> str:
+    """Truncate ``text`` to at most ``columns`` terminal display cells without an ellipsis."""
+    if columns <= 0:
+        return ""
+    if cell_len(text) <= columns:
+        return text
+    kept: list[str] = []
+    used = 0
+    for char in text:
+        width = cell_len(char)
+        if used + width > columns:
+            break
+        kept.append(char)
+        used += width
+    return "".join(kept)
+
+
 def clip_text(text: str, width: int) -> str:
-    """Truncate ``text`` to at most ``width`` cells, marking the cut with an ellipsis."""
+    """Truncate ``text`` to at most ``width`` display cells, appending an ellipsis on overflow."""
     if width <= 0:
         return ""
     if cell_len(text) <= width:
@@ -28,7 +40,7 @@ def clip_text(text: str, width: int) -> str:
 
 
 def clip_fragments(parts: Sequence[StyleAndText], width: int) -> list[StyleAndText]:
-    """Clip a fragment row to ``width`` cells (styles preserved per piece)."""
+    """Clip a sequence of styled text fragments to ``width`` display cells."""
     if width <= 0:
         return []
     kept: list[StyleAndText] = []
@@ -42,19 +54,18 @@ def clip_fragments(parts: Sequence[StyleAndText], width: int) -> list[StyleAndTe
             kept.append((style, text))
             used += piece_width
             continue
-        clipped = clip_text(text, room)
-        kept.append((style, clipped))
+        kept.append((style, clip_text(text, room)))
         break
     return kept
 
 
 def visible_width(parts: Sequence[StyleAndText]) -> int:
-    """Display width of a fragment row."""
+    """Return total display cell width of a styled fragment sequence."""
     return sum(cell_len(text) for _, text in parts)
 
 
 def middle_truncate(text: str, max_cells: int) -> str:
-    """Keep the first and last path components: ``D:/Dev/.../agent-code``."""
+    """Shorten a path string to ``max_cells`` by eliding middle components (``a/…/b``)."""
     if max_cells <= 0:
         return ""
     if cell_len(text) <= max_cells:
@@ -74,7 +85,7 @@ def middle_truncate(text: str, max_cells: int) -> str:
 
 
 def display_path(path: Path) -> str:
-    """Render ``path`` with the home directory collapsed to ``~``."""
+    """Format ``path`` with the user's home directory replaced by ``~``."""
     try:
         home = Path.home().resolve()
         rel = path.resolve().relative_to(home)

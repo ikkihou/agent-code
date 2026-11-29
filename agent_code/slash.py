@@ -1,19 +1,19 @@
+"""Built-in slash command registry and handlers (``/help``, ``/model``, ``/context``, etc.)."""
+
 from __future__ import annotations
 
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from .context import DEFAULT_COMPACT_THRESHOLD, ratio_bar, resolve_window
-from .runtime import RuntimeState
+from .runtime import PERMISSION_MODES, RuntimeState
 
 
 @dataclass
 class SlashContext:
-    """Runtime context handed to slash handlers. Never exposes provider or session
-    internals; gives a handler only the read-only information it needs.
-    """
+    """Runtime context supplied to slash command handlers."""
 
     cwd: Path
     permission_mode: str
@@ -22,37 +22,19 @@ class SlashContext:
     session_id: str | None
     state: RuntimeState | None = None
     registry: SlashRegistry | None = None
-    # CLI override forwarded to resolve_window when no live budget exists (one-shot).
     context_window: int = 0
 
 
+@dataclass
 class SlashResult:
-    """Result of running a slash command. handled=True means it was consumed and the
-    CLI must not treat the input as a normal prompt. should_query=True makes the CLI
-    feed the prompt field to the model as a new user message.
+    """Outcome of dispatching a slash command."""
 
-    message must be *text* (empty = nothing to show): every consumer is a frontend
-    that either prints it as-is (one-shot, with markup) or pushes it through the wire
-    as a ``Line`` (REPL). A Rich renderable such as a ``Table`` is not accepted --
-    it would reach the REPL as ``str(obj)`` and show up as ``<rich.table.Table
-    object at 0x...>``; handlers render their own text instead.
-    """
-
-    def __init__(
-        self,
-        handled: bool = True,
-        should_query: bool = False,
-        prompt: str = "",
-        message: str = "",
-        markup: bool = False,
-        should_exit: bool = False,
-    ) -> None:
-        self.handled = handled
-        self.should_query = should_query
-        self.prompt = prompt
-        self.message = message
-        self.markup = markup
-        self.should_exit = should_exit
+    handled: bool = True
+    should_query: bool = False
+    prompt: str = ""
+    message: str = ""
+    markup: bool = False
+    should_exit: bool = False
 
 
 SlashHandler = Callable[[list[str], SlashContext], SlashResult]
@@ -60,66 +42,63 @@ SlashHandler = Callable[[list[str], SlashContext], SlashResult]
 
 @dataclass
 class SlashCommand:
+    """Registered slash command metadata and callable handler."""
+
     name: str
     description: str
     handler: SlashHandler
 
 
 class SlashRegistry:
-    """Registry mapping command name -> handler, modelled on tools/core.py's ToolRegistry."""
+    """Maps slash command names to their SlashCommand definitions."""
 
     def __init__(self) -> None:
         self._commands: dict[str, SlashCommand] = {}
 
     def register(self, name: str, description: str, handler: SlashHandler) -> None:
+        """Register a slash command handler."""
         self._commands[name] = SlashCommand(name, description, handler)
 
     def commands(self) -> list[SlashCommand]:
+        """Return all registered commands sorted alphabetically by name."""
         return [self._commands[name] for name in sorted(self._commands)]
 
     def get(self, name: str) -> SlashCommand | None:
+        """Look up a slash command by name."""
         return self._commands.get(name)
 
 
 def dispatch_slash(line: str, ctx: SlashContext) -> SlashResult:
+    """Parse and execute a slash command line; return ``SlashResult(handled=False)`` if not a command."""
     if not line.startswith("/"):
         return SlashResult(handled=False)
 
     try:
         parts = shlex.split(line[1:].strip())
-    except ValueError as e:
-        return SlashResult(handled=True, message=f"Invalid command syntax: {e}")
+    except ValueError as exc:
+        return SlashResult(handled=True, message=f"Invalid command syntax: {exc}")
     if not parts:
         return SlashResult(handled=False)
 
-    name = parts[0]
-    args = parts[1:]
+    name, args = parts[0], parts[1:]
     registry = ctx.registry or default_slash_registry()
     cmd = registry.get(name)
-
     if cmd is None:
-        return SlashResult(handled=True, message=f"Unknow command: /{name}")
-
+        return SlashResult(handled=True, message=f"Unknown command: /{name}")
     return cmd.handler(args, ctx)
 
 
-## ----------------- handlers --------------------
-
-
 def _cmd_help(_args: list[str], ctx: SlashContext) -> SlashResult:
-    """List every registered slash command."""
+    """Format the list of available slash commands."""
     registry = ctx.registry or default_slash_registry()
     lines = ["[bold]Available commands:[/bold]"]
     for command in registry.commands():
         lines.append(f"  [bold]/{command.name}[/bold]  {command.description}")
-    # Never calls the model -- a purely local control command.
     return SlashResult(handled=True, message="\n".join(lines), markup=True)
 
 
 def _cmd_model(args: list[str], ctx: SlashContext) -> SlashResult:
-    """Show or switch the current model. With no argument it prints the current values;
-    with an argument it only prints a notice, because the current CLI implementation
-    does not support hot-swapping the provider at runtime."""
+    """Display or update the active model name."""
     if not args:
         return SlashResult(
             handled=True,
@@ -127,16 +106,12 @@ def _cmd_model(args: list[str], ctx: SlashContext) -> SlashResult:
         )
     target = args[0]
     if ctx.state is not None:
-        ctx.state.model = target  # the next run_turn rebuilds the provider from state.model
+        ctx.state.model = target
     return SlashResult(handled=True, message=f"model → {target} (applies next turn, not this one)")
 
 
 def _cmd_context(_args: list[str], ctx: SlashContext) -> SlashResult:
-    """Show the session/runtime info plus the live context-budget usage.
-
-    Without a live budget (the one-shot path dispatches before a RuntimeState
-    exists) it reports the static configuration instead of failing.
-    """
+    """Display session metadata and current context token budget usage."""
     session = ctx.session_id or "(none)"
     lines = [
         f"cwd: {ctx.cwd}",
@@ -148,16 +123,24 @@ def _cmd_context(_args: list[str], ctx: SlashContext) -> SlashResult:
     budget = ctx.state.context_budget if ctx.state is not None else None
     if budget is None:
         window = resolve_window(ctx.provider, override=ctx.context_window)
-        lines.append(f"context window: {window:,} tokens (provider default)")
-        lines.append(f"compact threshold: {DEFAULT_COMPACT_THRESHOLD:.0%}")
-        lines.append("context usage: (no live budget in this mode)")
-    else:
-        lines.append(f"context window: {budget.window_tokens:,} tokens")
-        lines.append(
-            f"context usage: {ratio_bar(budget.usage_ratio)} "
-            f"({budget.estimated_tokens:,} tokens estimated)"
+        lines.extend(
+            [
+                f"context window: {window:,} tokens (provider default)",
+                f"compact threshold: {DEFAULT_COMPACT_THRESHOLD:.0%}",
+                "context usage: (no live budget in this mode)",
+            ]
         )
-        lines.append(f"compact threshold: {budget.compact_threshold:.0%}")
+    else:
+        lines.extend(
+            [
+                f"context window: {budget.window_tokens:,} tokens",
+                (
+                    f"context usage: {ratio_bar(budget.usage_ratio)} "
+                    f"({budget.estimated_tokens:,} tokens estimated)"
+                ),
+                f"compact threshold: {budget.compact_threshold:.0%}",
+            ]
+        )
         if budget.compactions:
             lines.append(
                 f"last compaction: {budget.last_before_ratio:.0%} → "
@@ -171,32 +154,40 @@ def _cmd_context(_args: list[str], ctx: SlashContext) -> SlashResult:
 
 
 def _cmd_permissions(args: list[str], ctx: SlashContext) -> SlashResult:
-    """Show the permission mode. v1 does not hot-swap runtime state from the REPL."""
-    modes = ["default", "acceptEdits", "plan", "fullAccess"]
+    """Display or switch the active permission mode."""
     if not args:
         return SlashResult(
             handled=True,
-            message=f"permission mode: {ctx.permission_mode}\navailable: {', '.join(modes)}",
+            message=f"permission mode: {ctx.permission_mode}\navailable: {', '.join(PERMISSION_MODES)}",
         )
     target = args[0]
-    if target not in modes:
-        return SlashResult(handled=True, message=f"Unknown mode: {target}. Use: {', '.join(modes)}")
-    assert ctx.state is not None
-    ctx.state.permission_mode = target
-    return SlashResult(
-        handled=True,
-        message=f"Agent permission switched to {target}",
-    )
+    if target not in PERMISSION_MODES:
+        return SlashResult(
+            handled=True,
+            message=f"Unknown mode: {target}. Use: {', '.join(PERMISSION_MODES)}",
+        )
+    if ctx.state is not None:
+        ctx.state.permission_mode = target
+    return SlashResult(handled=True, message=f"Agent permission switched to {target}")
 
 
-def _cmd_sessions(args: list[str], ctx: SlashContext) -> SlashResult:
-    from .session import _sessions_text
+def _cmd_sessions(_args: list[str], ctx: SlashContext) -> SlashResult:
+    """Format a table of saved sessions in the current working directory."""
+    from .session import format_sessions_table
 
-    return SlashResult(handled=True, message=_sessions_text(ctx.cwd), markup=True)
+    return SlashResult(handled=True, message=format_sessions_table(ctx.cwd), markup=True)
+
+
+def _parse_interval_seconds(raw: str) -> int:
+    """Parse a duration token like ``60s``, ``5m``, ``2h``, or integer seconds."""
+    units = {"s": 1, "m": 60, "h": 3600}
+    if raw[-1:] in units:
+        return int(raw[:-1]) * units[raw[-1]]
+    return int(raw)
 
 
 def _cmd_loop_add(args: list[str], ctx: SlashContext) -> SlashResult:
-    """Local /loop add: calls cron_create's function directly instead of going through the model."""
+    """Create a recurring cron job from ``/loop add`` arguments."""
     from .cron_tools import cron_create
     from .tools import ToolContext
 
@@ -205,38 +196,33 @@ def _cmd_loop_add(args: list[str], ctx: SlashContext) -> SlashResult:
             handled=True,
             message="Usage: /loop add <slash-or-prompt> --every <60s|5m|2h> --label <label>",
         )
-    # Simple parse: arguments starting with -- are options, the rest form the slash.
+
     slash_parts: list[str] = []
     every_seconds: int | None = None
     label = ""
-    i = 0
-
-    def _parse_every(raw: str) -> int:
-        units = {"s": 1, "m": 60, "h": 3600}
-        if raw[-1:] in units:
-            return int(raw[:-1]) * units[raw[-1]]
-        return int(raw)
-
-    while i < len(args):
-        if args[i] == "--every" and i + 1 < len(args):
+    index = 0
+    while index < len(args):
+        if args[index] == "--every" and index + 1 < len(args):
             try:
-                every_seconds = _parse_every(args[i + 1])
+                every_seconds = _parse_interval_seconds(args[index + 1])
             except ValueError, IndexError:
                 return SlashResult(
                     handled=True,
                     message="--every needs whole seconds, or a form like 60s / 5m / 2h",
                 )
-            i += 2
-        elif args[i] == "--label" and i + 1 < len(args):
-            label = args[i + 1]
-            i += 2
+            index += 2
+        elif args[index] == "--label" and index + 1 < len(args):
+            label = args[index + 1]
+            index += 2
         else:
-            slash_parts.append(args[i])
-            i += 1
+            slash_parts.append(args[index])
+            index += 1
+
     slash = " ".join(slash_parts)
     if not slash:
         return SlashResult(
-            handled=True, message="Usage: /loop add <slash-or-prompt> --every <60s|5m|2h>"
+            handled=True,
+            message="Usage: /loop add <slash-or-prompt> --every <60s|5m|2h>",
         )
     if every_seconds is None:
         return SlashResult(
@@ -249,27 +235,31 @@ def _cmd_loop_add(args: list[str], ctx: SlashContext) -> SlashResult:
 
 
 def _cmd_loop_list(_args: list[str], ctx: SlashContext) -> SlashResult:
+    """List active cron jobs."""
     from .cron_tools import cron_list
     from .tools import ToolContext
 
-    tool_ctx = ToolContext(cwd=ctx.cwd, state=ctx.state)
-    msg = cron_list({}, tool_ctx)
-    return SlashResult(handled=True, message=msg)
+    return SlashResult(
+        handled=True,
+        message=cron_list({}, ToolContext(cwd=ctx.cwd, state=ctx.state)),
+    )
 
 
 def _cmd_loop_cancel(args: list[str], ctx: SlashContext) -> SlashResult:
+    """Cancel a cron job by ID."""
     from .cron_tools import cron_cancel
     from .tools import ToolContext
 
     if not args:
         return SlashResult(handled=True, message="Usage: /loop cancel <id>")
-    tool_ctx = ToolContext(cwd=ctx.cwd, state=ctx.state)
-    msg = cron_cancel({"id": args[0]}, tool_ctx)
-    return SlashResult(handled=True, message=msg)
+    return SlashResult(
+        handled=True,
+        message=cron_cancel({"id": args[0]}, ToolContext(cwd=ctx.cwd, state=ctx.state)),
+    )
 
 
 def _cmd_loop(args: list[str], ctx: SlashContext) -> SlashResult:
-    """Manage cron jobs: /loop add/list/cancel."""
+    """Dispatch ``/loop`` subcommands (``add``, ``list``, ``cancel``)."""
     if not args:
         return SlashResult(
             handled=True,
@@ -279,8 +269,7 @@ def _cmd_loop(args: list[str], ctx: SlashContext) -> SlashResult:
                 "      /loop cancel <id>"
             ),
         )
-    subcommand = args[0]
-    rest = args[1:]
+    subcommand, rest = args[0], args[1:]
     if subcommand == "add":
         return _cmd_loop_add(rest, ctx)
     if subcommand == "list":
@@ -291,14 +280,15 @@ def _cmd_loop(args: list[str], ctx: SlashContext) -> SlashResult:
 
 
 def _cmd_todo(_args: list[str], ctx: SlashContext) -> SlashResult:
+    """Format the current session todo list."""
+    from .tools.todo import format_todo_list
+
     items = ctx.state.todo_store if ctx.state else []
-    icon = {"pending": "○", "in_progress": "◉", "completed": "✓"}
-    body = "\n".join(f"  {icon.get(t.status, '?')} {t.content}" for t in items) or "(no todos)"
-    return SlashResult(handled=True, message=body)
+    return SlashResult(handled=True, message=format_todo_list(items))
 
 
 def _cmd_undo(args: list[str], ctx: SlashContext) -> SlashResult:
-    """Restore the newest pre-edit backup of a relative path."""
+    """Restore the most recent pre-edit backup for a relative file path."""
     from .file_history import restore
     from .fs_safety import resolve_in_cwd
 
@@ -307,9 +297,8 @@ def _cmd_undo(args: list[str], ctx: SlashContext) -> SlashResult:
             handled=True,
             message="Usage: /undo <path>  (restore the newest backup of a relative path)",
         )
-    raw = args[0]
     try:
-        target = resolve_in_cwd(ctx.cwd, raw)
+        target = resolve_in_cwd(ctx.cwd, args[0])
         rel = target.relative_to(ctx.cwd.resolve())
     except (ValueError, OSError) as exc:
         return SlashResult(handled=True, message=f"error: {exc}")
@@ -320,19 +309,21 @@ def _cmd_undo(args: list[str], ctx: SlashContext) -> SlashResult:
     return SlashResult(handled=True, message=f"restored {rel} from backup {backup_path.name}")
 
 
-def _cmd_exit(_args: list[str], ctx: SlashContext) -> SlashResult:
+def _cmd_exit(_args: list[str], _ctx: SlashContext) -> SlashResult:
+    """Signal the REPL to exit."""
     return SlashResult(handled=True, should_exit=True)
 
 
 def default_slash_registry() -> SlashRegistry:
-    """Build and register the built-in slash commands. The caller (cli.py) builds one per
-    run and injects it into SlashContext."""
+    """Create and return a SlashRegistry populated with all built-in commands."""
     registry = SlashRegistry()
     registry.register("help", "show all available slash commands", _cmd_help)
     registry.register("model", "show the current model/provider", _cmd_model)
     registry.register("context", "show session, model and context usage", _cmd_context)
     registry.register(
-        "permissions", "show the permission mode (default/acceptEdits/plan)", _cmd_permissions
+        "permissions",
+        "show the permission mode (default/acceptEdits/plan)",
+        _cmd_permissions,
     )
     registry.register("sessions", "list all session records under the current path", _cmd_sessions)
     registry.register("loop", "manage cron jobs: add/list/cancel", _cmd_loop)

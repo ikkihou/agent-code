@@ -1,4 +1,4 @@
-"""Task list tools: todo_write, todo_read."""
+"""Session task list tools: todo_write, todo_read."""
 
 from __future__ import annotations
 
@@ -7,13 +7,19 @@ from typing import Any
 from ..runtime import TodoItem
 from .core import Tool, ToolContext
 
+_TODO_ICONS: dict[str, str] = {"pending": "○", "in_progress": "◉", "completed": "✓"}
+_VERIFY_KEYWORDS: tuple[str, ...] = ("test", "pytest", "verify", "lint", "check")
 
-def _render_todos(items: list[TodoItem]) -> str:
-    icon = {"pending": "○", "in_progress": "◉", "completed": "✓"}
-    return "\n".join(f"  {icon.get(t.status, '?')} {t.content}" for t in items) or "(no todos)"
+
+def format_todo_list(items: list[TodoItem]) -> str:
+    """Format a list of TodoItems with status glyphs."""
+    return "\n".join(f"  {_TODO_ICONS.get(t.status, '?')} {t.content}" for t in items) or (
+        "(no todos)"
+    )
 
 
 def todo_write(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Replace the session's todo list and remind the model if verification is missing."""
     state = ctx.state
     if state is None:
         return "error: no runtime state"
@@ -27,10 +33,9 @@ def todo_write(args: dict[str, Any], ctx: ToolContext) -> str:
     ]
     state.todo_store = items
 
-    lines = [_render_todos(items), "", "Todos updated"]
+    lines = [format_todo_list(items), "", "Todos updated"]
     completed = sum(1 for t in items if t.status == "completed")
-    kws = ("test", "pytest", "verify", "lint", "check")
-    has_verify = any(any(k in t.content.lower() for k in kws) for t in items)
+    has_verify = any(any(k in t.content.lower() for k in _VERIFY_KEYWORDS) for t in items)
     if completed >= 3 and not has_verify:
         lines.append(
             "Hint: 3+ tasks were closed without a verification step; add a test/verification "
@@ -40,12 +45,13 @@ def todo_write(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def todo_read(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Return the formatted current todo list."""
     state = ctx.state
-    return _render_todos(state.todo_store) if state else "(no todos)"
+    return format_todo_list(state.todo_store) if state else "(no todos)"
 
 
 def tools() -> list[Tool]:
-    """Registration metadata for this module's tools -- kept next to the implementation."""
+    """Return todo Tool definitions."""
     return [
         Tool(
             name="todo_write",
