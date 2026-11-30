@@ -44,13 +44,12 @@ diff/命令预览、hook 结果、slash 执行结果、cron 提示、确认/提�
 ```
 
 **终端所有权模型（Textual）**：REPL 由 `AgentApp`（Textual `App`）接管屏幕。界面是
-一个垂直栈：`BlockLog`（已提交的会话历史，`VerticalScroll`）→ `LivePanel`（进行中内容）
+一个垂直栈：`BlockLog`（会话历史与流式正文，`VerticalScroll`）→ `LivePanel`（进行中状态）
 → `QuestionLine`（待确认问题）→ `OptionList`（补全/选项菜单）→ `PromptInput`（多行输入）
-→ `HintBar`（快捷键提示）→ `StatusBar`（状态栏）。**已提交内容不是写进终端原生
-scrollback，而是 mount 成 `BlockLog` 里的 widget**；只有 `LivePanel` 会随每个事件批
-重绘。输入区、Live 区、状态栏互不抢占：输入框高度随内容增长，Live 区只装 spinner /
-活动工具名 / 待批准预览 / 当前未闭合段落的尾部几行，因此流式输出永远不会把用户正在
-输入的行顶掉。
+→ `HintBar`（快捷键提示）→ `StatusBar`（状态栏）。**已提交内容与流式生长中的当前段落不是写进终端原生
+scrollback，而是 mount 成 `BlockLog` 里的 widget**；`LivePanel` 只装 spinner /
+活动工具名 / 待批准预览，随事件批重绘。输入区、Live 区、状态栏互不抢占：输入框高度随内容增长，
+因此流式输出永远不会把用户正在输入的行顶掉。
 
 `run_interactive_shell` 以 `app.run(inline=False, inline_no_clear=True)` 启动（当前入口是
 Textual 标准全屏驱动，退出后由终端恢复原屏幕；`INLINE_PADDING = 0` 与样式里的
@@ -101,7 +100,7 @@ thinking、工具事件都不进 trace。
 
 | 输出 | 事件 | 进 trace? | 一次性模式 | REPL（Textual） |
 |---|---|---|---|---|
-| 流式回答文本 | `TextDelta`（原文） | 否（final 行是） | 原样 `print(end="")` | Live 区尾部 → 闭合段落后 mount 成 `TextBlock`（markdown） |
+| 流式回答文本 | `TextDelta`（原文） | 否（final 行是） | 原样 `print(end="")` | `BlockLog` 末尾活跃 `TextBlock` 原地流式渲染 markdown → 段落闭合后封口定稿并写入 transcript |
 | 扩展思考 | `ThinkingDelta`（原文） | 否 | **不打印**（只有 transcript 边车会记录） | 折叠的 `ThinkingBlock`，标题 `✻ Thought for …` |
 | `tool_call: ...` | `ToolCallStarted` | 否 | `tool_call: name args` | Live 区 spinner 上的活动工具名（并行时 `name (+N more)`） |
 | 工具完成 | `ToolCallCompleted` | 否 | `✓ name`（可带 `(error)` / `(declined)`） | 折叠的 `ToolCallBlock`，标题 `✓ name · 摘要`；状态决定标题颜色 |
@@ -178,7 +177,8 @@ permission mode；焦点在输入框时显示终端硬件光标，供 macOS 输�
 - `ThinkingDelta`：若当前没有 thinking 块，先 `_flush_prose()`，让思考落在它前面的
   正文之后；追加文本并记录首尾时间戳。
 - `TextDelta`：先 `_flush_thinking()`；`LiveArea.feed_stream()` 按空行切段，**已闭合的
-  段落**立即变成 `OutputChunk(format="markdown")`；未闭合段落和半行留在 Live 区。
+  段落**立即变成 `OutputChunk(format="markdown")`；未闭合段落和半行留在 `LiveArea` 缓冲中，
+  由 `BlockLog.update_streaming_text()` 在 `BlockLog` 末尾的活跃 `TextBlock` 中原地流式刷新。
 - `ToolCallStarted`：flush thinking + prose；把 `(name, args_preview, args_full)` 记进
   `active_tools`，更新 Live 区的活动工具名；本事件不产生 commit item。
 - `ToolCallCompleted`：flush thinking + prose；从 `active_tools` 取出参数，生成
@@ -230,9 +230,9 @@ permission mode；焦点在输入框时显示终端硬件光标，供 macOS 输�
 
 - turn 活跃时第一行是一个空行，然后是 spinner：
   `⠋ thinking · 3s  esc to interrupt`，有活动工具时显示工具名。
-- 接着是 `pending_preview`（确认/提问正文，`cap_preview_lines` 截到 20 行）。
-- 最后是未闭合段落的尾部 `STREAM_TAIL_LINES = 3` 行和半行；所有行用 `cell_len`
-  按显示宽度裁剪，CJK 宽字符不会把 Live 区撑出额外行。
+- 接着是 `pending_preview`（确认/提问正文，`cap_preview_lines` 截到 20 行）；所有行用
+  `cell_len` 按显示宽度裁剪，CJK 宽字符不会把 Live 区撑出额外行。
+- 流式正文不在 `LivePanel` 展示，而是直接在 `BlockLog` 末尾的活跃 `TextBlock` 中原地更新。
 
 **状态栏**：`StatusBar` 显示 permission mode 徽标、cwd、git 分支（脏标记）、上下文
 占用条、右对齐的 `provider/model`。git 探测有 2s TTL，避免每个流式批都起子进程。
@@ -317,18 +317,18 @@ append 一次。transcript 边车按 `kind` 存 `text` / `thinking` / `tool`，�
     renderable（如 `Table`）会被 `str()` 成 `<rich.table.Table object at 0x...>`。
     `/sessions` 由 `session._sessions_text()` 用离屏 `Console(record=True).export_text()`
     转成文本表格；新增 slash command 需要表格时照此办理。
-15. **Live 区必须有界**——`pending_preview` 最多 20 行、流式尾部最多 3 行，且都按
+15. **Live 区必须有界**——`pending_preview` 最多 20 行，且按
     `cell_len` 裁剪；否则长 diff / plan 会把输入框顶出屏幕。确认/提问正文走
     `cap_preview_lines()`。
 16. **BlockLog 的自动滚动与裁剪**——用户向上滚动后暂停跟随，滚回底部恢复；超过
-    `MAX_BLOCKS` 时从最旧的顶层 widget 开始移除（正在收集的 `StepBlock` 被移除时要
-    清空 `_current_step`，否则后续 item 会追加到一个已卸载的组里）。
+    `MAX_BLOCKS` 时从最旧的顶层 widget 开始移除（正在收集的 `StepBlock` 或流式 `TextBlock`
+    被移除时要清空 `_current_step` / `_streaming_text`）。
 
 ## 5. 调试速查表
 
 | 想找的输出 | 事件 | 进 trace? | 终端可见? |
 |---|---|---|---|
-| 流式回答文本 | `TextDelta` | 否（final 行是） | 是（Live 尾部 → `TextBlock`） |
+| 流式回答文本 | `TextDelta` | 否（final 行是） | 是（`BlockLog` 末尾 `TextBlock` 原地流式 → 定稿） |
 | 扩展思考 | `ThinkingDelta` | 否 | 是（折叠 `ThinkingBlock`；one-shot 不打印） |
 | `tool_call: ...` | `ToolCallStarted` | 否 | 是（Live 活动工具名） |
 | 工具完成 | `ToolCallCompleted` | 否 | 是（折叠 `ToolCallBlock`） |

@@ -69,12 +69,20 @@ class _SelectableStatic(Static):
 
 
 class TextBlock(_SelectableStatic):
-    """Static selectable text block representing a committed OutputChunk."""
+    """Static selectable text block representing a committed or streaming OutputChunk."""
 
     def __init__(self, chunk: OutputChunk, width: int) -> None:
         super().__init__(chunk_to_text(chunk, width=width), markup=False, classes="text")
         self._chunk = chunk
         self._rendered_width = width
+
+    def set_chunk(self, chunk: OutputChunk, width: int) -> None:
+        """Replace the underlying OutputChunk and re-render if content or width changed."""
+        if chunk == self._chunk and width == self._rendered_width:
+            return
+        self._chunk = chunk
+        self._rendered_width = width
+        self.update(chunk_to_text(chunk, width=width))
 
     def rewrap(self, width: int) -> None:
         """Re-render markdown or full-width prompt chunks when the container width changes."""
@@ -204,6 +212,7 @@ class BlockLog(VerticalScroll):
         self._block_count = 0
         self._prev_was_text = False
         self._current_step: StepBlock | None = None
+        self._streaming_text: TextBlock | None = None
         self._auto_scroll = True
         self._last_width = 0
 
@@ -214,15 +223,54 @@ class BlockLog(VerticalScroll):
             width = self.size.width if self.size.width > 0 else 80
         return max(1, width - 2 * BLOCK_GUTTER)
 
-    def append_chunk(self, chunk: OutputChunk) -> None:
-        """Close any active StepBlock and mount a static TextBlock."""
+    def _drop_streaming_text(self) -> None:
+        """Remove an unfinalized streaming TextBlock if one is mounted."""
+        if self._streaming_text is None:
+            return
+        target = self._streaming_text
+        self._streaming_text = None
+        remaining = [child for child in self.children if child is not target]
+        self._prev_was_text = bool(remaining and isinstance(remaining[-1], TextBlock))
+        if target.is_attached:
+            target.remove()
+        self._block_count = max(0, self._block_count - 1)
+
+    def update_streaming_text(self, text: str) -> None:
+        """Mount or update an in-flight streaming Markdown TextBlock at the tail of the log."""
+        if not text.strip():
+            self._drop_streaming_text()
+            return
+        chunk = OutputChunk(text, format="markdown")
+        width = self.content_width()
+        if self._streaming_text is not None:
+            self._streaming_text.set_chunk(chunk, width)
+            self.call_after_refresh(self._scroll_to_end_if_pinned)
+            return
         self._current_step = None
+        gap = self._block_count > 0 and not self._prev_was_text and not chunk.text.startswith("\n")
+        block = TextBlock(chunk, width)
+        self._streaming_text = block
+        self._mount_block(block, gap=gap)
+        self._prev_was_text = True
+
+    def append_chunk(self, chunk: OutputChunk) -> None:
+        """Close any active StepBlock and mount (or finalize) a static TextBlock."""
+        self._current_step = None
+        if self._streaming_text is not None:
+            if chunk.format == "markdown":
+                self._streaming_text.set_chunk(chunk, self.content_width())
+                self._streaming_text = None
+                self._prev_was_text = True
+                self.call_after_refresh(self._scroll_to_end_if_pinned)
+                return
+            self._drop_streaming_text()
         gap = self._block_count > 0 and not self._prev_was_text and not chunk.text.startswith("\n")
         self._mount_block(TextBlock(chunk, self.content_width()), gap=gap)
         self._prev_was_text = True
 
     def append_step(self, item: ThinkingItem | ToolCallItem) -> None:
         """Append a thinking or tool item to the active StepBlock, or mount a new StepBlock."""
+        self._drop_streaming_text()
         if self._current_step is not None:
             self._current_step.append_step_item(item)
             self.call_after_refresh(self._scroll_to_end_if_pinned)
@@ -292,6 +340,8 @@ class BlockLog(VerticalScroll):
         for child in removable:
             if child is self._current_step:
                 self._current_step = None
+            if child is self._streaming_text:
+                self._streaming_text = None
             child.remove()
         self._block_count -= len(removable)
 

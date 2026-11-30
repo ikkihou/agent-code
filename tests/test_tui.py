@@ -45,6 +45,7 @@ from agent_code.wire import (
     ToolCallStarted,
     TurnEnded,
     TurnStarted,
+    WireEvent,
 )
 
 # ---- render ----------------------------------------------------------------
@@ -369,6 +370,7 @@ def test_committed_blocks_keep_a_two_cell_gutter(tmp_path: Path) -> None:
         ]
         app = _make_app(tmp_path, initial_transcript=items)
         async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
             await pilot.pause()
             log = app.query_one(BlockLog)
             left = log.content_region.x
@@ -1225,6 +1227,79 @@ def test_ctrl_o_toggles_latest_collapsible_block_and_formats_edit_diff(
             await pilot.press("ctrl+o")
             await pilot.pause()
             assert block.collapsed is True
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())
+
+
+def test_block_log_streams_open_paragraph_in_place_and_keeps_live_clean(
+    tmp_path: Path,
+) -> None:
+    """TextDelta streams in-place into BlockLog while LivePanel only shows spinner/preview."""
+    from agent_code.ui.widgets import LivePanel
+
+    async def run() -> None:
+        persisted: list[TranscriptItem] = []
+        app = _make_app(tmp_path, on_transcript=persisted.append)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            log = app.query_one(BlockLog)
+            live_panel = app.query_one(LivePanel)
+
+            def feed(batch: list[WireEvent]) -> None:
+                app._event_queue.put(batch)
+                app._drain_events()
+
+            # Stream an incomplete first paragraph: rendered in BlockLog immediately,
+            # absent from LivePanel, and not yet written to the transcript sidecar.
+            feed([TurnStarted(), TextDelta("**hello")])
+            await pilot.pause()
+            text_blocks = list(log.query(TextBlock))
+            assert len(text_blocks) == 1
+            first_block = text_blocks[0]
+            assert "hello" in _log_text(app)
+            assert "hello" not in str(live_panel.content)
+            assert persisted == []
+
+            # Next delta updates the same TextBlock in place.
+            feed([TextDelta(" world**")])
+            await pilot.pause()
+            text_blocks = list(log.query(TextBlock))
+            assert text_blocks == [first_block]
+            assert "hello world" in _log_text(app)
+            assert persisted == []
+
+            # A blank line closes paragraph 1 (persisting it once) and opens paragraph 2.
+            feed([TextDelta("\n\nSecond para")])
+            await pilot.pause()
+            text_blocks = list(log.query(TextBlock))
+            assert len(text_blocks) == 2
+            assert text_blocks[0] is first_block
+            assert persisted == [OutputChunk("**hello world**\n\n", format="markdown")]
+            assert "Second para" in _log_text(app)
+            assert "Second para" not in str(live_panel.content)
+
+            # A tool call finalizes paragraph 2 in place and mounts a StepBlock after it.
+            second_block = text_blocks[1]
+            feed(
+                [
+                    ToolCallStarted(call_id="1", name="bash", args_preview="{}"),
+                    ToolCallCompleted(call_id="1", name="bash"),
+                    TextDelta("Done."),
+                    TurnEnded(),
+                ]
+            )
+            await pilot.pause()
+            children = list(log.children)
+            assert [type(c) for c in children] == [TextBlock, TextBlock, StepBlock, TextBlock]
+            assert children[0] is first_block
+            assert children[1] is second_block
+            assert [type(item).__name__ for item in persisted] == [
+                "OutputChunk",
+                "OutputChunk",
+                "ToolCallItem",
+                "OutputChunk",
+            ]
         app._job_queue.put("__EXIT__")
 
     asyncio.run(run())

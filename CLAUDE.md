@@ -77,7 +77,8 @@ Data flow: `cli.py` → `run_agent()` (`agent.py`) → `tool_execution.py` →
   wire events through a queue and wakes the UI at most once per pending drain;
   `ui/transcript.py::TranscriptSink` folds batches into ordered render items
   (`OutputChunk` / `ThinkingItem` / `ToolCallItem`) and owns the
-  `LiveArea` (commits closed paragraphs, keeps a short tail). Toolkit-agnostic helpers
+  `LiveArea` (buffers the open streaming paragraph for in-place `BlockLog` updates,
+  commits closed paragraphs, and renders spinner + pending previews in `LivePanel`). Toolkit-agnostic helpers
   (events, live state, banner, prompts, completer, paste, status) sit alongside the
   Textual modules (`app`, `widgets`, `transcript`, `render`, `completion`) and the
   `ui/styles/default.tcss` stylesheet. Approvals route through `state.asker`; one-shot

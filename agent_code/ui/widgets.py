@@ -186,7 +186,7 @@ def _sync_terminal_cursor(widget: TextArea, visible: bool) -> None:
 
 
 class LivePanel(Static):
-    """Displays in-progress turn state: spinner, streaming tail, and pending preview."""
+    """Displays in-progress turn state: spinner and pending preview."""
 
     def __init__(
         self,

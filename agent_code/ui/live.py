@@ -1,4 +1,4 @@
-"""In-progress Live area state: spinner, streaming paragraph tail, and pending preview."""
+"""In-progress Live area state: spinner, streaming paragraph buffer, and pending preview."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from ..output import StyleAndText
 from ..wire import CommandPreview, DiffPreview, WireEvent
 from .textfit import fit_width
 
-STREAM_TAIL_LINES = 3
 PENDING_PREVIEW_MAX_LINES = 20
 SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -71,8 +70,19 @@ class LiveArea:
         self.stream_pending = ""
         self.open_paragraph = []
 
+    def streaming_text(self) -> str:
+        """Return the currently buffered open paragraph text (or empty string if none)."""
+        lines = list(self.open_paragraph)
+        pending = self.stream_pending.removesuffix("\r")
+        if pending:
+            lines.append(pending)
+        text = "\n".join(lines)
+        if not text.strip():
+            return ""
+        return text + "\n"
+
     def formatted(self, columns: int, now: float) -> list[StyleAndText]:
-        """Build styled fragments for the uncommitted Live panel."""
+        """Build styled fragments for the uncommitted Live panel (spinner and pending preview)."""
         out: list[StyleAndText] = []
         if self.turn_active:
             out.append(("", "\n"))
@@ -83,10 +93,6 @@ class LiveArea:
             out.append(("class:spinner", line))
         for preview_line in self.pending_preview:
             out.append(("class:preview", fit_width(preview_line, columns) + "\n"))
-        for tail in self.open_paragraph[-STREAM_TAIL_LINES:]:
-            out.append(("", fit_width(tail, columns) + "\n"))
-        if self.stream_pending:
-            out.append(("", fit_width(self.stream_pending, columns)))
         return out
 
 

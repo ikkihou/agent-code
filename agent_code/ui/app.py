@@ -226,6 +226,7 @@ class AgentApp(App[None]):
         for batch in batches:
             for item in self._transcript.handle_batch(batch):
                 self._commit_item(item)
+        self.query_one(BlockLog).update_streaming_text(self._live.streaming_text())
         self._refresh_live()
         self._sync_status()
 

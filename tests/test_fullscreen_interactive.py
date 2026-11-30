@@ -329,10 +329,9 @@ def test_live_area_commits_closed_paragraphs_incrementally() -> None:
     assert live.feed_stream("second para") == []
     assert live.feed_stream(" content\n") == []
 
-    # The Live area shows only the open second paragraph.
-    text = "".join(t for _, t in live.formatted(columns=80, now=0))
-    assert "second para" in text
-    assert "first para" not in text
+    # streaming_text() exposes the open second paragraph for BlockLog; Live panel stays empty.
+    assert live.streaming_text() == "second para content\n"
+    assert live.formatted(columns=80, now=0) == []
 
     # At turn end, take the open paragraph (including the partial line) as a whole.
     live.feed_stream("tail")
@@ -579,7 +578,7 @@ def test_live_area_formatted_renders_gap_spinner_tool_and_preview() -> None:
     text = "".join(t for _, t in fragments)
     assert "bash · 5s" in text
     assert "⏸ bash echo hi" in text
-    assert "streaming tail" in text
+    assert "streaming tail" not in text
 
     # No spinner or gap is rendered while the turn is inactive.
     live.turn_active = False
