@@ -223,13 +223,30 @@ class BlockLog(VerticalScroll):
             width = self.size.width if self.size.width > 0 else 80
         return max(1, width - 2 * BLOCK_GUTTER)
 
+    def _active_children(self) -> list[Widget]:
+        """Return mounted block widgets excluding those scheduled for removal."""
+        return [child for child in self.children if not getattr(child, "_removed_block", False)]
+
+    def clear_blocks(self) -> None:
+        """Remove all mounted conversation blocks and reset scrollback state."""
+        self._current_step = None
+        self._streaming_text = None
+        self._prev_was_text = False
+        self._block_count = 0
+        self._auto_scroll = True
+        for child in list(self.children):
+            setattr(child, "_removed_block", True)
+            if child.is_attached:
+                child.remove()
+
     def _drop_streaming_text(self) -> None:
         """Remove an unfinalized streaming TextBlock if one is mounted."""
         if self._streaming_text is None:
             return
         target = self._streaming_text
         self._streaming_text = None
-        remaining = [child for child in self.children if child is not target]
+        setattr(target, "_removed_block", True)
+        remaining = self._active_children()
         self._prev_was_text = bool(remaining and isinstance(remaining[-1], TextBlock))
         if target.is_attached:
             target.remove()
@@ -327,7 +344,7 @@ class BlockLog(VerticalScroll):
         if width <= 0 or width == self._last_width:
             return
         self._last_width = width
-        for child in self.children:
+        for child in self._active_children():
             if isinstance(child, TextBlock):
                 child.rewrap(width)
 
@@ -336,19 +353,20 @@ class BlockLog(VerticalScroll):
         excess = self._block_count - self.MAX_BLOCKS
         if excess <= 0:
             return
-        removable = list(self.children)[:excess]
+        removable = self._active_children()[:excess]
         for child in removable:
             if child is self._current_step:
                 self._current_step = None
             if child is self._streaming_text:
                 self._streaming_text = None
+            setattr(child, "_removed_block", True)
             child.remove()
         self._block_count -= len(removable)
 
     def plain_text(self) -> str:
         """Return concatenated plain text of all mounted blocks."""
         parts: list[str] = []
-        for child in self.children:
+        for child in self._active_children():
             if isinstance(child, TextBlock):
                 parts.append(str(child.content))
             elif isinstance(child, Collapsible):
@@ -357,7 +375,7 @@ class BlockLog(VerticalScroll):
 
     def toggle_latest_fold(self) -> bool:
         """Toggle the collapsed state of the most recent foldable block; return True if found."""
-        for child in reversed(self.children):
+        for child in reversed(self._active_children()):
             if isinstance(child, StepBlock):
                 new_collapsed = not child.collapsed
                 child.collapsed = new_collapsed

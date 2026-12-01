@@ -1303,3 +1303,157 @@ def test_block_log_streams_open_paragraph_in_place_and_keeps_live_clean(
         app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
+
+
+# ---- /resume session selection & hot-reload ---------------------------------
+
+
+def test_resume_command_direct_switches_and_hot_reloads_session(tmp_path: Path) -> None:
+    """`/resume <id>` clears old blocks, replays target transcript without re-persisting,
+    restores preferences and context budget, and routes new turns to the resumed session."""
+    from agent_code.context import ContextBudget
+    from agent_code.session import Session
+
+    target = Session.create(tmp_path)
+    target.save_preferences(permission_mode="plan", model="deepseek-reasoner")
+    target.append_messages(
+        [
+            {"role": "user", "content": "design architecture"},
+            {"role": "assistant", "content": "here is the plan"},
+        ]
+    )
+    target.append_transcript(render_user_prompt("design architecture"))
+    target.append_transcript(ThinkingItem("analyzing modules", duration=1.2))
+    target.append_transcript(OutputChunk("here is the plan\n\n", format="markdown"))
+    initial_sidecar_lines = target.transcript_path.read_text(encoding="utf-8").splitlines()
+
+    async def run() -> None:
+        app = _make_app(tmp_path, initial_output=OutputChunk("BANNER\n"))
+        app._state.context_budget = ContextBudget(100_000)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app._commit_item(OutputChunk("old session text\n"))
+            await pilot.pause()
+            assert "old session text" in _log_text(app)
+
+            app._submit_text(f"/resume {target.session_id}")
+            await pilot.pause()
+
+            text = _log_text(app)
+            assert "BANNER" in text
+            assert "old session text" not in text
+            assert "design architecture" in text
+            assert "here is the plan" in text
+            assert f"Resumed session {target.session_id}" in text
+            assert app.query_one(ThinkingBlock).collapsed is True
+
+            # Preferences and UI mode border updated from the resumed session.
+            assert app._state.permission_mode == "plan"
+            assert app._state.model == "deepseek-reasoner"
+            assert app.query_one(PromptInput).has_class("mode-plan")
+            assert app.session is not None and app.session.session_id == target.session_id
+            assert app._state.context_budget.estimated_tokens > 0
+
+            # Replay is draw-only: sidecar file was not polluted by replayed items.
+            after_resume_lines = target.transcript_path.read_text(encoding="utf-8").splitlines()
+            assert after_resume_lines == initial_sidecar_lines
+
+            # Subsequent live output persists into the newly resumed session.
+            await pilot.press(*"follow up")
+            await pilot.press("enter")
+            await pilot.pause()
+            updated_lines = target.transcript_path.read_text(encoding="utf-8").splitlines()
+            assert len(updated_lines) > len(initial_sidecar_lines)
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())
+
+
+def test_resume_command_opens_interactive_picker_and_switches_on_enter(
+    tmp_path: Path,
+) -> None:
+    """`/resume` without args opens the OptionList session selector and hot-reloads on Enter."""
+    import os
+
+    from agent_code.session import Session
+
+    older = Session.create(tmp_path)
+    older.append_messages([{"role": "user", "content": "older topic"}])
+    older.append_transcript(OutputChunk("older transcript line\n"))
+
+    newer = Session.create(tmp_path)
+    newer.append_messages([{"role": "user", "content": "newer topic"}])
+    newer.append_transcript(OutputChunk("newer transcript line\n"))
+
+    now = os.stat(newer.file_path).st_mtime
+    os.utime(older.file_path, (now - 20, now - 20))
+    os.utime(newer.file_path, (now + 20, now + 20))
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            menu = app.query_one("#completion", OptionList)
+
+            app._submit_text("/resume")
+            await pilot.pause()
+            assert menu.display is True
+            assert app._approval_ctrl is not None and app._approval_ctrl.is_active
+
+            # Move down to the second session (`older`) and press Enter.
+            await pilot.press("down")
+            await pilot.press("enter")
+            await pilot.pause()
+
+            assert menu.display is False
+            assert app.session is not None and app.session.session_id == older.session_id
+            assert "older transcript line" in _log_text(app)
+            assert f"Resumed session {older.session_id}" in _log_text(app)
+
+            # `/context` reflects the newly resumed session ID.
+            app._submit_text("/context")
+            await pilot.pause()
+            assert f"session: {older.session_id}" in _log_text(app)
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())
+
+
+def test_resume_picker_escape_cancels_without_switching(tmp_path: Path) -> None:
+    from agent_code.session import Session
+
+    saved = Session.create(tmp_path)
+    saved.append_messages([{"role": "user", "content": "saved session"}])
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            menu = app.query_one("#completion", OptionList)
+
+            app._submit_text("/resume")
+            await pilot.pause()
+            assert menu.display is True
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert menu.display is False
+            assert app.session is None
+            assert "Resume cancelled." in _log_text(app)
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())
+
+
+def test_completion_suggests_session_ids_for_resume_argument(tmp_path: Path) -> None:
+    from agent_code.session import Session
+
+    session = Session.create(tmp_path)
+    session.append_messages([{"role": "user", "content": "refactor parser"}])
+
+    source = CompletionSource(default_slash_registry(), tmp_path)
+    suggestions, replace_len = source.suggestions(f"/resume {session.session_id[:4]}")
+
+    assert [s.insert for s in suggestions] == [f"/resume {session.session_id}"]
+    assert replace_len == len(f"/resume {session.session_id[:4]}")
+    assert "refactor parser" in suggestions[0].meta

@@ -35,6 +35,8 @@ class SlashResult:
     message: str = ""
     markup: bool = False
     should_exit: bool = False
+    resume_session_id: str | None = None
+    choose_session: bool = False
 
 
 SlashHandler = Callable[[list[str], SlashContext], SlashResult]
@@ -176,6 +178,28 @@ def _cmd_sessions(_args: list[str], ctx: SlashContext) -> SlashResult:
     from .session import format_sessions_table
 
     return SlashResult(handled=True, message=format_sessions_table(ctx.cwd), markup=True)
+
+
+def _cmd_resume(args: list[str], ctx: SlashContext) -> SlashResult:
+    """Select or switch to a saved session and hot-reload its conversation history."""
+    from .session import Session, list_sessions
+
+    if not args:
+        summaries = list_sessions(ctx.cwd)
+        if not summaries:
+            return SlashResult(handled=True, message="[dim]No sessions found.[/dim]", markup=True)
+        return SlashResult(handled=True, choose_session=True)
+
+    target = args[0].strip()
+    session = Session.resolve(ctx.cwd, target)
+    if session is None:
+        return SlashResult(handled=True, message=f"Session not found: {target}")
+    return SlashResult(
+        handled=True,
+        resume_session_id=session.session_id,
+        message=f"[dim]Resumed session {session.session_id}[/dim]",
+        markup=True,
+    )
 
 
 def _parse_interval_seconds(raw: str) -> int:
@@ -326,6 +350,7 @@ def default_slash_registry() -> SlashRegistry:
         _cmd_permissions,
     )
     registry.register("sessions", "list all session records under the current path", _cmd_sessions)
+    registry.register("resume", "select or switch to a previous session", _cmd_resume)
     registry.register("loop", "manage cron jobs: add/list/cancel", _cmd_loop)
     registry.register("todo", "show the current todo list", _cmd_todo)
     registry.register("undo", "restore the newest backup of a file", _cmd_undo)

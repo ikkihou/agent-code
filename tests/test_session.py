@@ -162,3 +162,60 @@ def test_legacy_flat_transcript_record_reads_as_text(tmp_path: Path) -> None:
         f.write('{"text": "legacy\\n", "format": "plain"}\n')
 
     assert session.transcript_items == [OutputChunk("legacy\n")]
+
+
+def test_list_sessions_extracts_preview_and_resolves_by_prefix_or_latest(
+    tmp_path: Path,
+) -> None:
+    from agent_code.session import format_session_label, list_sessions
+
+    first = Session.create(tmp_path)
+    first.append_messages(
+        [
+            {"role": "user", "content": "fix the authentication bug\nin login.py"},
+            {"role": "assistant", "content": "done"},
+        ]
+    )
+    second = Session.create(tmp_path)
+    second.append_messages([{"role": "user", "content": "second session prompt"}])
+
+    now = os.stat(second.file_path).st_mtime
+    os.utime(first.file_path, (now - 10, now - 10))
+    os.utime(second.file_path, (now + 10, now + 10))
+
+    summaries = list_sessions(tmp_path)
+    assert [s.session_id for s in summaries] == [second.session_id, first.session_id]
+    assert summaries[1].preview == "fix the authentication bug in login.py"
+    assert summaries[1].message_count == 2
+
+    label = format_session_label(summaries[1], current_id=first.session_id)
+    assert "(current)" in label
+    assert "2 msgs" in label
+    assert "fix the authentication bug in login.py" in label
+
+    resolved_latest = Session.resolve(tmp_path, "latest")
+    assert resolved_latest is not None and resolved_latest.session_id == second.session_id
+
+    resolved_exact = Session.resolve(tmp_path, first.session_id)
+    assert resolved_exact is not None and resolved_exact.session_id == first.session_id
+
+    resolved_prefix = Session.resolve(tmp_path, first.session_id[:6])
+    if first.session_id[:6] != second.session_id[:6]:
+        assert resolved_prefix is not None and resolved_prefix.session_id == first.session_id
+
+    assert Session.resolve(tmp_path, "nonexistent") is None
+
+
+def test_replay_items_falls_back_to_history_when_sidecar_missing(tmp_path: Path) -> None:
+    session = Session.create(tmp_path)
+    session.append_messages(
+        [
+            {"role": "user", "content": "hello from history"},
+            {"role": "assistant", "content": "reply from history"},
+        ]
+    )
+
+    items = session.replay_items()
+    assert len(items) == 2
+    assert isinstance(items[0], OutputChunk) and "hello from history" in items[0].text
+    assert isinstance(items[1], OutputChunk) and "reply from history" in items[1].text

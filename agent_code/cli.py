@@ -13,13 +13,13 @@ from rich.console import Console
 from rich.markup import escape
 
 from .agent import build_system_prompt, run_agent
-from .context import ContextBudget, resolve_window
+from .context import ContextBudget, estimate_messages_tokens, resolve_window
 from .model import create_provider
 from .output import TranscriptItem
 from .prompt_ui import render_diff
 from .runtime import PERMISSION_MODES, RuntimeState
 from .scheduler import CronScheduler
-from .session import Session
+from .session import Session, format_sessions_table
 from .slash import SlashContext, SlashRegistry, default_slash_registry, dispatch_slash
 from .tools import default_tools
 from .ui.app import run_interactive_shell
@@ -237,7 +237,9 @@ def _run_oneshot_input(
         ),
     )
     if slash_result.handled:
-        if slash_result.message:
+        if slash_result.choose_session and not slash_result.message:
+            console.print(format_sessions_table(cwd), markup=True)
+        elif slash_result.message:
             console.print(slash_result.message, markup=slash_result.markup)
         if not slash_result.should_query:
             return
@@ -318,15 +320,23 @@ def main_command(
         return
 
     active_session = session or Session.create(resolved_cwd)
+    budget = ContextBudget(resolve_window(provider, override=context_window))
+    if active_session.history:
+        budget.reset(estimate_messages_tokens(active_session.history))
     state = RuntimeState(
         permission_mode=resolved_permission_mode,
         model=resolved_model,
         provider=provider,
         scheduler=scheduler,
-        context_budget=ContextBudget(resolve_window(provider, override=context_window)),
+        context_budget=budget,
     )
     _bind_session_preferences(state, active_session)
     tools = default_tools()
+
+    def on_session_changed(new_session: Session) -> None:
+        nonlocal active_session
+        active_session = new_session
+        _bind_session_preferences(state, active_session)
 
     def run_turn(line: str, wire: Wire) -> None:
         turn_provider = create_provider(state.provider, state.model, base_url)
@@ -363,11 +373,13 @@ def main_command(
         run_turn,
         make_slash_context,
         initial_output,
-        initial_transcript=active_session.transcript_items,
-        on_transcript=active_session.append_transcript,
+        initial_transcript=active_session.replay_items(),
+        on_transcript=lambda item: active_session.append_transcript(item),
         drain_pending=scheduler.drain_pending,
         slash_registry=slash_registry,
         cwd=resolved_cwd,
+        session=active_session,
+        on_session_changed=on_session_changed,
     )
 
 

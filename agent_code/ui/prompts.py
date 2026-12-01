@@ -41,7 +41,8 @@ def build_prompt_options(request: PromptRequest) -> tuple[list[tuple[str, str]],
     if request.get("type") == "choice":
         labels = [str(label) for label in (request.get("labels") or [])]
         options = [(str(i), label) for i, label in enumerate(labels, 1)]
-        options.append(("0", "Skip / Other"))
+        cancel_label = str(request.get("cancel_label") or "Skip / Other")
+        options.append(("0", cancel_label))
         default_raw = int(request.get("default", 0))
         default_index = default_raw if 0 <= default_raw < len(labels) else 0
         return options, default_index
@@ -77,8 +78,9 @@ class PendingPrompt:
     """Active confirmation or choice request awaiting user input on the UI thread."""
 
     request: PromptRequest
-    result_queue: queue.Queue[Any]
+    result_queue: queue.Queue[Any] | None = None
     was_turn_active: bool = False
+    on_resolve: Callable[[int], None] | None = None
 
 
 class ApprovalController:
@@ -104,12 +106,19 @@ class ApprovalController:
         """Return True while a confirm or choice prompt is awaiting an answer."""
         return self.pending is not None
 
-    def begin(self, request: PromptRequest, result_queue: queue.Queue[Any]) -> None:
+    def begin(
+        self,
+        request: PromptRequest,
+        result_queue: queue.Queue[Any] | None = None,
+        *,
+        on_resolve: Callable[[int], None] | None = None,
+    ) -> None:
         """Open the interactive option menu and display the question and Live preview."""
         self.pending = PendingPrompt(
             request=request,
             result_queue=result_queue,
             was_turn_active=self._live.turn_active,
+            on_resolve=on_resolve,
         )
         preview = format_prompt_preview(request).rstrip().splitlines()
         self._live.pending_preview = cap_preview_lines(preview)
@@ -137,6 +146,18 @@ class ApprovalController:
         pending = self.pending
         request = pending.request
         result_queue = pending.result_queue
+
+        if pending.on_resolve is not None:
+            self.pending = None
+            self._live.pending_preview = []
+            self._live.turn_active = pending.was_turn_active
+            self._menu.display = False
+            self._question_line.update(Text())
+            self._on_change(None)
+            pending.on_resolve(option_index)
+            return
+
+        assert result_queue is not None
 
         if request.get("type") == "choice":
             labels = [str(label) for label in (request.get("labels") or [])]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
@@ -15,6 +16,17 @@ from rich.table import Table
 from .output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
 
 PREFERENCES_KIND = "session_preferences"
+_PREVIEW_MAX_CHARS = 60
+
+
+@dataclass(frozen=True)
+class SessionSummary:
+    """Metadata summary for a persisted session file."""
+
+    session_id: str
+    message_count: int
+    modified_at: float
+    preview: str = ""
 
 
 def _parse_transcript_item(data: dict[str, Any]) -> TranscriptItem:
@@ -92,31 +104,68 @@ def _session_dir(cwd: Path) -> Path:
     return dir_path
 
 
-def _session_summaries(cwd: Path) -> list[tuple[str, int, float]]:
-    """Return ``(session_id, message_count, mtime)`` tuples sorted newest first."""
+def list_sessions(cwd: Path) -> list[SessionSummary]:
+    """Return ``SessionSummary`` records for ``cwd`` sorted newest first."""
     sessions_dir = _session_dir(cwd)
     if not sessions_dir.is_dir():
         return []
 
-    summaries: list[tuple[str, int, float]] = []
+    summaries: list[SessionSummary] = []
     for file_path in sessions_dir.rglob("*.jsonl"):
         if not _is_session_file(file_path):
             continue
         message_count = 0
+        preview = ""
         try:
             for line in file_path.read_text(encoding="utf-8").splitlines():
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(record, dict) and record.get("role") in {"user", "assistant"}:
+                if not isinstance(record, dict):
+                    continue
+                role = record.get("role")
+                if role in {"user", "assistant"}:
                     message_count += 1
+                if not preview and role == "user" and isinstance(record.get("content"), str):
+                    text = " ".join(record["content"].split())
+                    if text and not text.startswith("<compacted-history>"):
+                        preview = (
+                            text[: _PREVIEW_MAX_CHARS - 3] + "..."
+                            if len(text) > _PREVIEW_MAX_CHARS
+                            else text
+                        )
             modified_at = file_path.stat().st_mtime
         except OSError, UnicodeError:
             continue
-        summaries.append((file_path.stem, message_count, modified_at))
+        summaries.append(
+            SessionSummary(
+                session_id=file_path.stem,
+                message_count=message_count,
+                modified_at=modified_at,
+                preview=preview,
+            )
+        )
 
-    return sorted(summaries, key=lambda item: item[2], reverse=True)
+    return sorted(summaries, key=lambda item: item.modified_at, reverse=True)
+
+
+def _session_summaries(cwd: Path) -> list[tuple[str, int, float]]:
+    """Return ``(session_id, message_count, mtime)`` tuples sorted newest first."""
+    return [(s.session_id, s.message_count, s.modified_at) for s in list_sessions(cwd)]
+
+
+def format_session_label(
+    summary: SessionSummary,
+    *,
+    current_id: str | None = None,
+) -> str:
+    """Format a single-line human-readable label for a session picker option."""
+    updated = datetime.fromtimestamp(summary.modified_at).astimezone().strftime("%Y-%m-%d %H:%M")
+    noun = "msg" if summary.message_count == 1 else "msgs"
+    current = " (current)" if summary.session_id == current_id else ""
+    preview = f' · "{summary.preview}"' if summary.preview else ""
+    return f"{summary.session_id}{current} · {summary.message_count} {noun} · {updated}{preview}"
 
 
 def _render_table_text(table: Table, width: int = 100) -> str:
@@ -183,6 +232,26 @@ class Session:
         if not file_path.exists():
             return None
         return cls(cwd=cwd, session_id=session_id, file_path=file_path, resumed=True)
+
+    @classmethod
+    def resolve(cls, cwd: Path, target: str) -> Session | None:
+        """Resolve a session by exact ID, ``latest``, or unique ID prefix."""
+        token = target.strip()
+        if not token:
+            return None
+        if token == "latest":
+            return cls.load_latest(cwd)
+        exact = cls.load_by_id(cwd, token)
+        if exact is not None:
+            return exact
+        matches = [
+            summary.session_id
+            for summary in list_sessions(cwd)
+            if summary.session_id.startswith(token)
+        ]
+        if len(matches) == 1:
+            return cls.load_by_id(cwd, matches[0])
+        return None
 
     @property
     def preferences(self) -> dict[str, str] | None:
@@ -287,3 +356,31 @@ class Session:
     def transcript_chunks(self) -> list[OutputChunk]:
         """Return only the text OutputChunk items from the transcript sidecar."""
         return [item for item in self.transcript_items if isinstance(item, OutputChunk)]
+
+    def replay_items(self) -> list[TranscriptItem]:
+        """Return transcript sidecar items, or synthesize items from message history if absent."""
+        items = self.transcript_items
+        if items:
+            return items
+        from .ui.events import render_user_prompt
+
+        synthesized: list[TranscriptItem] = []
+        for msg in self.history:
+            role = msg.get("role")
+            content = msg.get("content")
+            if role == "user" and isinstance(content, str) and content.strip():
+                synthesized.append(render_user_prompt(content))
+            elif role == "assistant":
+                if isinstance(content, str) and content.strip():
+                    synthesized.append(
+                        OutputChunk(content.rstrip("\n") + "\n\n", format="markdown")
+                    )
+                elif isinstance(content, list):
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") == "text":
+                            text = str(block.get("text", "")).strip()
+                            if text:
+                                synthesized.append(OutputChunk(text + "\n\n", format="markdown"))
+        return synthesized

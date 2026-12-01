@@ -18,8 +18,10 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import OptionList
 
+from ..context import estimate_messages_tokens
 from ..output import OutputChunk, TranscriptItem
-from ..runtime import PromptFallback, PromptRequest, RuntimeState
+from ..runtime import PERMISSION_MODES, PromptFallback, PromptRequest, RuntimeState
+from ..session import Session, format_session_label, list_sessions
 from ..slash import SlashContext, SlashRegistry, dispatch_slash
 from ..wire import Line, PromptEcho, TurnEnded, TurnStarted, Wire, WireEvent
 from .blocks import BlockLog
@@ -69,6 +71,8 @@ class AgentApp(App[None]):
         drain_pending: Callable[[], list[str]] | None = None,
         slash_registry: SlashRegistry | None = None,
         cwd: Path | None = None,
+        session: Session | None = None,
+        on_session_changed: Callable[[Session], None] | None = None,
     ) -> None:
         super().__init__()
         self.register_theme(AGENT_THEME)
@@ -81,6 +85,8 @@ class AgentApp(App[None]):
         self._drain_pending = drain_pending
         self._slash_registry = slash_registry
         self._cwd = cwd
+        self._session = session
+        self._on_session_changed = on_session_changed
 
         self._paste_cache = PasteCache()
         self._job_queue: queue.Queue[str] = queue.Queue()
@@ -94,12 +100,19 @@ class AgentApp(App[None]):
         self._completion_ctrl: CompletionController | None = None
         self._approval_ctrl: ApprovalController | None = None
 
+        self._banner: OutputChunk | None = None
         self._initial_items: list[TranscriptItem] = list(initial_transcript or [])
         if initial_output:
             banner = (
                 OutputChunk(initial_output) if isinstance(initial_output, str) else initial_output
             )
+            self._banner = banner
             self._initial_items.insert(0, banner)
+
+    @property
+    def session(self) -> Session | None:
+        """Return the currently active session, if any."""
+        return self._session
 
     def compose(self) -> ComposeResult:
         """Compose the vertical stack of REPL widgets."""
@@ -201,7 +214,7 @@ class AgentApp(App[None]):
         if not text or text == "/exit":
             return
         if text.startswith("/"):
-            result = dispatch_slash(text, self._make_slash_context())
+            result = dispatch_slash(text, self._current_slash_context())
             if result.handled and result.message:
                 self._worker_sink([Line(str(result.message), markup=result.markup)])
             if result.should_query:
@@ -304,11 +317,24 @@ class AgentApp(App[None]):
         else:
             self._job_queue.put(expanded)
 
+    def _current_slash_context(self) -> SlashContext:
+        """Build the current SlashContext, keeping ``session_id`` synced with hot-reloads."""
+        ctx = self._make_slash_context()
+        if self._session is not None:
+            ctx.session_id = self._session.session_id
+        return ctx
+
     def _route_slash_command(self, text: str) -> bool:
         """Execute a slash command locally and commit its output."""
-        result = dispatch_slash(text, self._make_slash_context())
+        result = dispatch_slash(text, self._current_slash_context())
         if not result.handled:
             return False
+        if result.choose_session:
+            self._open_resume_picker()
+            return True
+        if result.resume_session_id:
+            self._switch_session(result.resume_session_id, notice=str(result.message))
+            return True
         self._sync_status()
         if result.message:
             self._commit_item(
@@ -322,6 +348,115 @@ class AgentApp(App[None]):
             self._job_queue.put(result.prompt)
         if result.should_exit:
             self.exit()
+        return True
+
+    def _open_resume_picker(self) -> None:
+        """Open an interactive OptionList menu to choose and hot-reload a saved session."""
+        if self._busy.is_set():
+            self._commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
+            return
+        ctx = self._current_slash_context()
+        cwd = self._cwd or ctx.cwd
+        current_id = ctx.session_id
+        summaries = list_sessions(cwd)
+        if not summaries:
+            self._commit_item(OutputChunk("[dim]No sessions found.[/dim]\n", format="rich"))
+            return
+
+        candidates = [
+            s
+            for s in summaries
+            if s.session_id != current_id
+            or s.message_count > 0
+            or bool((loaded := Session.load_by_id(cwd, s.session_id)) and loaded.transcript_items)
+        ] or summaries
+
+        labels = [format_session_label(s, current_id=current_id) for s in candidates]
+        default_idx = next(
+            (i for i, s in enumerate(candidates) if s.session_id != current_id),
+            0,
+        )
+        if self._approval_ctrl is None:
+            return
+
+        def _on_pick(option_index: int) -> None:
+            if 0 <= option_index < len(candidates):
+                self._switch_session(candidates[option_index].session_id)
+            else:
+                self.query_one(BlockLog).append_item(
+                    OutputChunk("[dim]Resume cancelled.[/dim]\n", format="rich")
+                )
+
+        self._approval_ctrl.begin(
+            {
+                "type": "choice",
+                "question": "Select a session to resume:",
+                "labels": labels,
+                "default": default_idx,
+                "cancel_label": "Cancel",
+            },
+            on_resolve=_on_pick,
+        )
+
+    def _switch_session(self, session_id: str, *, notice: str = "") -> bool:
+        """Load ``session_id``, update runtime state, and hot-reload the conversation log."""
+        if self._busy.is_set():
+            self._commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
+            return False
+
+        cwd = self._cwd or self._make_slash_context().cwd
+        session = Session.resolve(cwd, session_id)
+        if session is None:
+            self._commit_item(OutputChunk(f"Session not found: {session_id}\n"))
+            return False
+
+        saved = session.preferences
+        if saved is not None:
+            mode = saved.get("permission_mode")
+            if mode in PERMISSION_MODES:
+                self._state.permission_mode = mode
+            model = saved.get("model")
+            if model:
+                self._state.model = model
+
+        self._state.on_preferences_changed = lambda: session.save_preferences(
+            permission_mode=self._state.permission_mode,
+            model=self._state.model,
+        )
+        session.save_preferences(
+            permission_mode=self._state.permission_mode,
+            model=self._state.model,
+        )
+
+        if self._state.context_budget is not None:
+            self._state.context_budget.compactions = 0
+            self._state.context_budget.last_before_ratio = 0.0
+            self._state.context_budget.last_after_ratio = 0.0
+            self._state.context_budget.last_summarized_messages = 0
+            self._state.context_budget.reset(estimate_messages_tokens(session.history))
+
+        self._state.todo_store.clear()
+        self._session = session
+        self._on_transcript = session.append_transcript
+        if self._on_session_changed is not None:
+            self._on_session_changed(session)
+
+        self._initial_items.clear()
+        self._transcript = TranscriptSink()
+        self._live = self._transcript.live
+        if self._approval_ctrl is not None:
+            self._approval_ctrl._live = self._live
+
+        log = self.query_one(BlockLog)
+        log.clear_blocks()
+        if self._banner is not None:
+            log.append_item(self._banner)
+        for item in session.replay_items():
+            log.append_item(item)
+        msg = notice or f"[dim]Resumed session {session.session_id}[/dim]"
+        log.append_item(OutputChunk(msg + "\n", format="rich"))
+        self._refresh_live()
+        self._sync_status()
         return True
 
     def on_text_area_changed(self, _message: PromptInput.Changed) -> None:
@@ -429,6 +564,8 @@ def run_interactive_shell(
     drain_pending: Callable[[], list[str]] | None = None,
     slash_registry: SlashRegistry | None = None,
     cwd: Path | None = None,
+    session: Session | None = None,
+    on_session_changed: Callable[[Session], None] | None = None,
 ) -> None:
     """Launch the interactive Textual REPL and clean up the worker thread on exit."""
     os.environ.setdefault("TEXTUAL_DISABLE_KITTY_KEY", "1")
@@ -442,6 +579,8 @@ def run_interactive_shell(
         drain_pending,
         slash_registry,
         cwd,
+        session=session,
+        on_session_changed=on_session_changed,
     )
     try:
         app.run(inline=False, inline_no_clear=True)
