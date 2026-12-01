@@ -318,6 +318,21 @@ def test_cycle_permission_mode_includes_full_access():
     assert state.cycle_permission_mode() == "default"  # wraps around
 
 
+def test_state_setters_notify_preference_persistence_only_on_change():
+    state = RuntimeState()
+    calls: list[tuple[str, str]] = []
+    state.on_preferences_changed = lambda: calls.append(
+        (state.permission_mode, state.model)
+    )
+
+    state.set_permission_mode("plan")
+    state.set_permission_mode("plan")
+    state.set_model("mock-model")
+    state.set_model("mock-model")
+
+    assert calls == [("plan", "deepseek-v4-flash"), ("plan", "mock-model")]
+
+
 def test_execute_plan_boundary_calls_skips_other_tools(tmp_path):
     reg = _registry(
         _tool("read_file", read_only=True),

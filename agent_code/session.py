@@ -14,6 +14,8 @@ from rich.table import Table
 
 from .output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
 
+PREFERENCES_KIND = "session_preferences"
+
 
 def _parse_transcript_item(data: dict[str, Any]) -> TranscriptItem:
     """Deserialize a JSONL transcript record into a TranscriptItem."""
@@ -181,6 +183,43 @@ class Session:
         if not file_path.exists():
             return None
         return cls(cwd=cwd, session_id=session_id, file_path=file_path, resumed=True)
+
+    @property
+    def preferences(self) -> dict[str, str] | None:
+        """Return the latest persisted permission mode and model, if any."""
+        if not self.file_path.exists():
+            return None
+
+        latest: dict[str, str] | None = None
+        for line in self.file_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(data, dict) or data.get("kind") != PREFERENCES_KIND:
+                continue
+            permission_mode = data.get("permission_mode")
+            model = data.get("model")
+            if isinstance(permission_mode, str) and isinstance(model, str):
+                latest = {"permission_mode": permission_mode, "model": model}
+        return latest
+
+    def save_preferences(self, *, permission_mode: str, model: str) -> None:
+        """Persist the active permission mode and model, skipping unchanged values."""
+        preferences = {"permission_mode": permission_mode, "model": model}
+        if self.preferences == preferences:
+            return
+        record = {
+            "kind": PREFERENCES_KIND,
+            "permission_mode": permission_mode,
+            "model": model,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        with open(self.file_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
     @property
     def history(self) -> list[dict[str, Any]]:

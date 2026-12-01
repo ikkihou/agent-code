@@ -150,7 +150,7 @@ class ApprovalController:
             result_queue.put(True)
             answer = "yes"
         elif option_index == 2:
-            self._state.permission_mode = "acceptEdits"
+            self._state.set_permission_mode("acceptEdits")
             result_queue.put(True)
             answer = "yes (accept edits)"
         else:

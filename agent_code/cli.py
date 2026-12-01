@@ -17,7 +17,7 @@ from .context import ContextBudget, resolve_window
 from .model import create_provider
 from .output import TranscriptItem
 from .prompt_ui import render_diff
-from .runtime import RuntimeState
+from .runtime import PERMISSION_MODES, RuntimeState
 from .scheduler import CronScheduler
 from .session import Session
 from .slash import SlashContext, SlashRegistry, default_slash_registry, dispatch_slash
@@ -45,6 +45,34 @@ from .wire import (
 
 console = Console()
 app = typer.Typer(add_completion=False)
+
+DEFAULT_MODEL = "deepseek-flash"
+DEFAULT_PERMISSION_MODE = "default"
+
+
+def _resolve_preferences(
+    session: Session | None,
+    model: str | None,
+    permission_mode: str | None,
+) -> tuple[str, str]:
+    """Resolve model and permission mode from CLI flags, saved session state, or defaults."""
+    saved = session.preferences if session is not None else None
+    resolved_model = model or (saved or {}).get("model") or DEFAULT_MODEL
+    resolved_mode = (
+        permission_mode or (saved or {}).get("permission_mode") or DEFAULT_PERMISSION_MODE
+    )
+    if resolved_mode not in PERMISSION_MODES:
+        resolved_mode = DEFAULT_PERMISSION_MODE
+    return resolved_model, resolved_mode
+
+
+def _bind_session_preferences(state: RuntimeState, session: Session) -> None:
+    """Persist ``state`` preferences into ``session`` on change and write the initial value."""
+    state.on_preferences_changed = lambda: session.save_preferences(
+        permission_mode=state.permission_mode,
+        model=state.model,
+    )
+    session.save_preferences(permission_mode=state.permission_mode, model=state.model)
 
 
 def render_header(cwd: Path, provider: str, model: str, base_url: str | None) -> None:
@@ -138,6 +166,7 @@ def run_once(
     )
     wire = _create_console_wire(session.append_transcript if session is not None else None)
     if session is not None:
+        _bind_session_preferences(state, session)
         session.append_transcript(render_user_prompt(prompt))
     wire.send(TurnStarted())
     try:
@@ -237,11 +266,11 @@ def main_command(
     prompt: str = typer.Argument("", help="Prompt to send to the agent."),
     cwd: Path = typer.Option(Path.cwd(), "--cwd", "-C"),
     provider: str = typer.Option("anthropic", "--provider"),
-    model: str = typer.Option("deepseek-flash", "--model"),
+    model: str | None = typer.Option(None, "--model"),
     base_url: str | None = typer.Option(None, "--base-url"),
     max_steps: int = typer.Option(20, "--max-steps"),
-    permission_mode: str = typer.Option(
-        "default",
+    permission_mode: str | None = typer.Option(
+        None,
         "--permission-mode",
         help="Permission mode: default, acceptEdits, plan, fullAccess",
     ),
@@ -261,6 +290,9 @@ def main_command(
     """Run ``agent-code`` in one-shot mode (when ``prompt`` is given) or interactive REPL mode."""
     resolved_cwd = cwd.resolve()
     session = _resolve_session(resolved_cwd, continue_latest=continue_, resume_id=resume)
+    resolved_model, resolved_permission_mode = _resolve_preferences(
+        session, model, permission_mode
+    )
 
     scheduler = CronScheduler(resolved_cwd)
     scheduler.start()
@@ -273,10 +305,10 @@ def main_command(
             text,
             cwd=resolved_cwd,
             provider=provider,
-            model=model,
+            model=resolved_model,
             base_url=base_url,
             max_steps=max_steps,
-            permission_mode=permission_mode,
+            permission_mode=resolved_permission_mode,
             session=session,
             system_prompt=system_prompt,
             scheduler=scheduler,
@@ -287,12 +319,13 @@ def main_command(
 
     active_session = session or Session.create(resolved_cwd)
     state = RuntimeState(
-        permission_mode=permission_mode,
-        model=model,
+        permission_mode=resolved_permission_mode,
+        model=resolved_model,
         provider=provider,
         scheduler=scheduler,
         context_budget=ContextBudget(resolve_window(provider, override=context_window)),
     )
+    _bind_session_preferences(state, active_session)
     tools = default_tools()
 
     def run_turn(line: str, wire: Wire) -> None:
@@ -322,7 +355,9 @@ def main_command(
             context_window=context_window,
         )
 
-    initial_output = build_banner(resolved_cwd, provider, model, base_url, gutter=BLOCK_GUTTER)
+    initial_output = build_banner(
+        resolved_cwd, provider, resolved_model, base_url, gutter=BLOCK_GUTTER
+    )
     run_interactive_shell(
         state,
         run_turn,

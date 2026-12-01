@@ -13,7 +13,7 @@ def enter_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
     if state is None:
         return "error: no runtime state"
 
-    state.permission_mode = "plan"
+    state.set_permission_mode("plan")
     return (
         "Plan mode on. Draft a plan—write tools are denied. "
         "When the plan is ready, you MUST call exit_plan_mode(plan_summary). "

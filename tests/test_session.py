@@ -105,6 +105,36 @@ def test_history_empty_when_file_missing(tmp_path: Path) -> None:
     assert session.history == []
 
 
+def test_preferences_roundtrip_across_resume(tmp_path: Path) -> None:
+    """Permission mode and model survive a resume/continue load."""
+    created = Session.create(tmp_path)
+    created.save_preferences(permission_mode="plan", model="mock-model")
+
+    resumed = Session.load_by_id(tmp_path, created.session_id)
+
+    assert resumed is not None
+    assert resumed.preferences == {"permission_mode": "plan", "model": "mock-model"}
+
+
+def test_preferences_latest_record_wins_and_skips_unchanged(tmp_path: Path) -> None:
+    session = Session.create(tmp_path)
+    session.save_preferences(permission_mode="default", model="a")
+    session.save_preferences(permission_mode="acceptEdits", model="b")
+    session.save_preferences(permission_mode="acceptEdits", model="b")
+
+    lines = session.file_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert session.preferences == {"permission_mode": "acceptEdits", "model": "b"}
+    assert session.history == []
+
+
+def test_preferences_none_for_legacy_session(tmp_path: Path) -> None:
+    session = Session.create(tmp_path)
+    session.append_messages([{"role": "user", "content": "hello"}])
+
+    assert session.preferences is None
+
+
 def test_structured_transcript_roundtrip(tmp_path: Path) -> None:
     """The sidecar keeps thinking/tool structure (and tool detail) across a resume."""
     session = Session.create(tmp_path)

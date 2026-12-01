@@ -63,7 +63,7 @@ def _truncate_diff(diff: str, max_lines: int = DIFF_PROMPT_MAX_LINES) -> str:
 def approve_plan(state: RuntimeState, plan_text: str) -> bool:
     """Ask the user to approve ``plan_text``; on approval, switch mode to ``acceptEdits``."""
     if confirm_plan(state, plan_text):
-        state.permission_mode = "acceptEdits"
+        state.set_permission_mode("acceptEdits")
         return True
     return False
 

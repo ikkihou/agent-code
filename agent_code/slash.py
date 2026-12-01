@@ -106,7 +106,7 @@ def _cmd_model(args: list[str], ctx: SlashContext) -> SlashResult:
         )
     target = args[0]
     if ctx.state is not None:
-        ctx.state.model = target
+        ctx.state.set_model(target)
     return SlashResult(handled=True, message=f"model → {target} (applies next turn, not this one)")
 
 
@@ -167,7 +167,7 @@ def _cmd_permissions(args: list[str], ctx: SlashContext) -> SlashResult:
             message=f"Unknown mode: {target}. Use: {', '.join(PERMISSION_MODES)}",
         )
     if ctx.state is not None:
-        ctx.state.permission_mode = target
+        ctx.state.set_permission_mode(target)
     return SlashResult(handled=True, message=f"Agent permission switched to {target}")
 
 
