@@ -270,7 +270,7 @@ def main_command(
     provider: str = typer.Option("anthropic", "--provider"),
     model: str | None = typer.Option(None, "--model"),
     base_url: str | None = typer.Option(None, "--base-url"),
-    max_steps: int = typer.Option(20, "--max-steps"),
+    max_steps: int = typer.Option(0, "--max-steps", help="Maximum steps per turn (0 = unlimited)."),
     permission_mode: str | None = typer.Option(
         None,
         "--permission-mode",

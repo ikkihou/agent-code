@@ -357,3 +357,106 @@ def test_context_compacted_event_renders_one_dim_line() -> None:
     assert "context compacted: 94% → 51% (11 messages summarized)" in chunks[0].text
     assert chunks[0].format == "rich"
     assert "[dim]" in chunks[0].text
+
+
+def test_run_agent_has_no_step_cap_by_default_for_long_horizon_tasks(tmp_path: Path) -> None:
+    """By default (max_steps=None), run_agent runs >20 distinct tool steps until completion."""
+
+    class _LongHorizonProvider:
+        def __init__(self, total_tool_steps: int) -> None:
+            self.total_tool_steps = total_tool_steps
+            self.calls = 0
+
+        def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            self.calls += 1
+            if self.calls <= self.total_tool_steps:
+                call_id = f"call-{self.calls}"
+                arg_text = f"step-{self.calls}"
+                response = ModelResponse(
+                    tool_calls=[ToolCall(id=call_id, name="echo", arguments={"text": arg_text})],
+                    assistant_content=[
+                        {
+                            "type": "tool_use",
+                            "id": call_id,
+                            "name": "echo",
+                            "input": {"text": arg_text},
+                        }
+                    ],
+                )
+            else:
+                response = ModelResponse(text="completed after 25 steps")
+            yield ModelStreamEvent(type="completed", response=response)
+
+    provider = _LongHorizonProvider(total_tool_steps=25)
+    result = run_agent(
+        "run a 25-step task",
+        provider,
+        default_tools(),
+        RuntimeState(provider="mock"),
+        cwd=tmp_path,
+    )
+
+    assert result.final == "completed after 25 steps"
+    assert provider.calls == 26
+
+
+def test_run_agent_stops_infinite_identical_tool_call_loops_and_keeps_roles_alternating(
+    tmp_path: Path,
+) -> None:
+    """Repeating the exact same tool call warns on the 3rd repeat and stops on the 4th,
+    leaving session history ending with an assistant message."""
+
+    class _StuckProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages: list[list[dict[str, Any]]] = []
+
+        def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            self.calls += 1
+            self.seen_messages.append(list(messages))
+            call_id = f"stuck-{self.calls}"
+            response = ModelResponse(
+                tool_calls=[ToolCall(id=call_id, name="echo", arguments={"text": "same"})],
+                assistant_content=[
+                    {
+                        "type": "tool_use",
+                        "id": call_id,
+                        "name": "echo",
+                        "input": {"text": "same"},
+                    }
+                ],
+            )
+            yield ModelStreamEvent(type="completed", response=response)
+
+    session = Session.create(tmp_path)
+    provider = _StuckProvider()
+    result = run_agent(
+        "loop forever",
+        provider,
+        default_tools(),
+        RuntimeState(provider="mock"),
+        cwd=tmp_path,
+        session=session,
+    )
+
+    assert provider.calls == 4
+    assert "repeating the identical tool call 4 times" in result.final
+    # The 4th call received the warning injected after the 3rd identical call.
+    fourth_call_last_user = provider.seen_messages[3][-1]
+    assert "[system reminder]" in str(fourth_call_last_user["content"])
+    # Session ends on an assistant message so the next turn does not have two adjacent user messages.
+    assert session.history[-1]["role"] == "assistant"

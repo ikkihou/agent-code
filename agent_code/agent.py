@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -39,6 +40,8 @@ from .wire import ContextCompacted, Line, TextDelta, ThinkingDelta, Wire
 
 _PARALLEL_READONLY_WORKERS = 4
 _MAX_CONTINUATIONS = 2
+_REPEAT_TOOL_WARN_THRESHOLD = 3
+_REPEAT_TOOL_STOP_THRESHOLD = 4
 
 _SYSTEM_CORE = (
     "You are an AI coding agent running inside a CLI harness. "
@@ -228,6 +231,19 @@ def _find_continuation_prompt(
     return None
 
 
+def _canonical_tool_args(arguments: dict[str, Any]) -> str:
+    """Serialize tool arguments deterministically for repeat-call detection."""
+    try:
+        return json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+    except TypeError, ValueError:
+        return str(arguments)
+
+
+def _tool_calls_signature(tool_calls: list[ToolCall]) -> tuple[tuple[str, str], ...]:
+    """Return a hashable signature for a batch of tool calls."""
+    return tuple((call.name, _canonical_tool_args(call.arguments)) for call in tool_calls)
+
+
 def _execute_tool_batch(
     tool_calls: list[ToolCall],
     ctx: ToolContext,
@@ -261,14 +277,14 @@ def run_agent(
     provider: ModelProvider,
     tools: ToolRegistry,
     state: RuntimeState,
-    max_steps: int = 8,
+    max_steps: int | None = None,
     cwd: Path | None = None,
     session: Session | None = None,
     system_prompt: str | None = None,
     wire: Wire | None = None,
     budget: ContextBudget | None = None,
 ) -> AgentResult:
-    """Run the agent loop for a single user prompt up to ``max_steps`` iterations."""
+    """Run the agent loop for a single user prompt (unlimited steps when ``max_steps`` is None or <= 0)."""
     resolved_cwd = cwd or Path.cwd()
     if budget is None:
         budget = state.context_budget or ContextBudget(resolve_window(state.provider))
@@ -286,8 +302,13 @@ def run_agent(
     trace: list[str] = []
     continuation_count = 0
     response: ModelResponse | None = None
+    step_limit = max_steps if max_steps is not None and max_steps > 0 else None
+    step_count = 0
+    last_tool_signature: tuple[tuple[str, str], ...] | None = None
+    repeat_tool_count = 0
 
-    for _ in range(max_steps):
+    while step_limit is None or step_count < step_limit:
+        step_count += 1
         if state.abort_event.is_set():
             return _interrupted_result(messages, active_wire, trace)
 
@@ -365,6 +386,13 @@ def run_agent(
                 session.append_messages([messages[-1]])
             return AgentResult(final=final, trace=trace, messages=messages)
 
+        current_sig = _tool_calls_signature(response.tool_calls)
+        if current_sig == last_tool_signature:
+            repeat_tool_count += 1
+        else:
+            last_tool_signature = current_sig
+            repeat_tool_count = 1
+
         tool_result_blocks = _execute_tool_batch(
             response.tool_calls,
             ctx,
@@ -372,16 +400,41 @@ def run_agent(
             tools,
             active_wire,
         )
+        if repeat_tool_count == _REPEAT_TOOL_WARN_THRESHOLD:
+            tool_result_blocks.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "[system reminder] You have invoked the exact same tool call "
+                        f"{repeat_tool_count} times in a row. Do not repeat the same call again; "
+                        "try a different approach or provide your final answer."
+                    ),
+                }
+            )
         messages.append({"role": "user", "content": tool_result_blocks})
         budget.add_estimate(estimate_message_tokens(messages[-1]))
         if session is not None:
             session.append_messages(messages[-2:])
 
+        if repeat_tool_count >= _REPEAT_TOOL_STOP_THRESHOLD:
+            final = (
+                "Agent stopped after repeating the identical tool call "
+                f"{repeat_tool_count} times in a row."
+            )
+            stop_msg = {"role": "assistant", "content": final}
+            messages.append(stop_msg)
+            if session is not None:
+                session.append_messages([stop_msg])
+            _emit_line(f"final: {final}", active_wire, trace)
+            return AgentResult(final=final, trace=trace, messages=messages)
+
     if response is None:
-        final = f"Agent reached max steps ({max_steps}) without making a request."
+        final = f"Agent reached max steps ({step_limit}) without making a request."
     else:
-        final = (
-            f"Agent reached max steps ({max_steps}) without finishing. Last response: {response}"
-        )
+        final = f"Agent reached max steps ({step_limit}) without finishing."
+        stop_msg = {"role": "assistant", "content": final}
+        messages.append(stop_msg)
+        if session is not None:
+            session.append_messages([stop_msg])
     _emit_line(f"final: {final}", active_wire, trace)
     return AgentResult(final=final, trace=trace, messages=messages)
