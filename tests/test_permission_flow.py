@@ -321,9 +321,7 @@ def test_cycle_permission_mode_includes_full_access():
 def test_state_setters_notify_preference_persistence_only_on_change():
     state = RuntimeState()
     calls: list[tuple[str, str]] = []
-    state.on_preferences_changed = lambda: calls.append(
-        (state.permission_mode, state.model)
-    )
+    state.on_preferences_changed = lambda: calls.append((state.permission_mode, state.model))
 
     state.set_permission_mode("plan")
     state.set_permission_mode("plan")

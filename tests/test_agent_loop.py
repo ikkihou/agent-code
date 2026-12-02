@@ -8,11 +8,12 @@ from typing import Any
 from agent_code.agent import run_agent
 from agent_code.context import ContextBudget, TokenUsage, estimate_messages_tokens
 from agent_code.model import MockProvider, ModelResponse, ModelStreamEvent, ToolCall
+from agent_code.output import OutputChunk
 from agent_code.runtime import RuntimeState
 from agent_code.session import Session
 from agent_code.tools import default_tools
 from agent_code.ui.events import event_to_chunks
-from agent_code.wire import ContextCompacted, Line, Wire
+from agent_code.wire import ContextCompacted, Line, PromptEcho, ToolCallCompleted, Wire
 
 
 class _RecordingSink:
@@ -460,3 +461,147 @@ def test_run_agent_stops_infinite_identical_tool_call_loops_and_keeps_roles_alte
     assert "[system reminder]" in str(fourth_call_last_user["content"])
     # Session ends on an assistant message so the next turn does not have two adjacent user messages.
     assert session.history[-1]["role"] == "assistant"
+
+
+def test_run_agent_injects_promoted_steer_prompt_after_tool_batch(tmp_path: Path) -> None:
+    """When a queued prompt is promoted to steer during a tool step, run_agent emits
+    PromptEcho after ToolCallCompleted and appends a text block to the tool_result user message."""
+    state = RuntimeState(provider="mock")
+
+    class _SteeredToolProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages: list[list[dict[str, Any]]] = []
+
+        def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            self.calls += 1
+            self.seen_messages.append([dict(m) for m in messages])
+            if self.calls == 1:
+                state.enqueue_input("switch to plan B full text", display="switch to plan B")
+                assert state.promote_to_steer() == 1
+                response = ModelResponse(
+                    tool_calls=[ToolCall(id="call-1", name="echo", arguments={"text": "ping"})],
+                    assistant_content=[
+                        {
+                            "type": "tool_use",
+                            "id": "call-1",
+                            "name": "echo",
+                            "input": {"text": "ping"},
+                        }
+                    ],
+                )
+            else:
+                response = ModelResponse(text="switched to plan B")
+            yield ModelStreamEvent(type="completed", response=response)
+
+    session = Session.create(tmp_path)
+    wire, sink = _collecting_wire()
+    provider = _SteeredToolProvider()
+
+    result = run_agent(
+        "start plan A",
+        provider,
+        default_tools(),
+        state,
+        cwd=tmp_path,
+        session=session,
+        wire=wire,
+    )
+
+    assert result.final == "switched to plan B"
+    assert provider.calls == 2
+    assert any("steer: switch to plan B full text" in entry for entry in result.trace)
+
+    # PromptEcho is emitted right after ToolCallCompleted.
+    event_types = [type(e) for e in sink.events if isinstance(e, (ToolCallCompleted, PromptEcho))]
+    assert event_types == [ToolCallCompleted, PromptEcho]
+    echo_event = next(e for e in sink.events if isinstance(e, PromptEcho))
+    assert echo_event.text == "switch to plan B"
+
+    # The 2nd model request sees tool_result followed by the steered text block in one user message.
+    second_call_user_msg = provider.seen_messages[1][-1]
+    assert second_call_user_msg["role"] == "user"
+    blocks = second_call_user_msg["content"]
+    assert isinstance(blocks, list)
+    assert blocks[0]["type"] == "tool_result"
+    assert blocks[1] == {"type": "text", "text": "switch to plan B full text"}
+
+    # Fallback session replay (without .transcript.jsonl) also synthesizes the steered user prompt.
+    replayed_texts = [item.text for item in session.replay_items() if isinstance(item, OutputChunk)]
+    assert any("switch to plan B full text" in t for t in replayed_texts)
+
+
+def test_run_agent_injects_promoted_steer_prompt_after_prose_step(tmp_path: Path) -> None:
+    """If the user promotes a steer prompt while a prose-only step is streaming,
+    run_agent appends the steered user prompt and continues the loop instead of stopping."""
+    state = RuntimeState(provider="mock")
+
+    class _SteeredProseProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages: list[list[dict[str, Any]]] = []
+
+        def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            self.calls += 1
+            self.seen_messages.append([dict(m) for m in messages])
+            if self.calls == 1:
+                state.enqueue_input("also check edge cases")
+                state.promote_to_steer()
+                response = ModelResponse(text="initial answer")
+            else:
+                response = ModelResponse(text="updated answer with edge cases")
+            yield ModelStreamEvent(type="completed", response=response)
+
+    wire, sink = _collecting_wire()
+    provider = _SteeredProseProvider()
+
+    result = run_agent(
+        "explain x",
+        provider,
+        default_tools(),
+        state,
+        cwd=tmp_path,
+        wire=wire,
+    )
+
+    assert result.final == "updated answer with edge cases"
+    assert provider.calls == 2
+    assert provider.seen_messages[1][-1] == {"role": "user", "content": "also check edge cases"}
+    assert any(isinstance(e, PromptEcho) and e.text == "also check edge cases" for e in sink.events)
+
+
+def test_run_agent_leaves_unpromoted_input_queue_for_next_turn(tmp_path: Path) -> None:
+    """Prompts in input_queue that have not been promoted via promote_to_steer()
+    remain queued for the next turn rather than being consumed mid-turn."""
+    state = RuntimeState(provider="mock")
+    state.enqueue_input("next turn task")
+    wire, sink = _collecting_wire()
+
+    result = run_agent(
+        "current turn task",
+        _NoUsageProvider(),
+        default_tools(),
+        state,
+        cwd=tmp_path,
+        wire=wire,
+    )
+
+    assert result.final == "done"
+    assert not any(isinstance(e, PromptEcho) for e in sink.events)
+    queued, steering = state.pending_prompts_snapshot()
+    assert queued == ["next turn task"]
+    assert steering == []

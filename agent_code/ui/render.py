@@ -66,6 +66,10 @@ def render_live(live: LiveArea, columns: int, now: float) -> Text:
             text.append(piece, style=SPINNER_STYLE)
         elif "preview" in style:
             text.append(piece, style=diff_line_style(piece))
+        elif "steer" in style:
+            text.append(piece, style=f"bold {PALETTE.accent_alt}")
+        elif "queued" in style:
+            text.append(piece, style=PALETTE.muted)
         else:
             text.append(piece)
     return text

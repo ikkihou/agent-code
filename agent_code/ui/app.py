@@ -20,7 +20,7 @@ from textual.widgets import OptionList
 
 from ..context import estimate_messages_tokens
 from ..output import OutputChunk, TranscriptItem
-from ..runtime import PERMISSION_MODES, PromptFallback, PromptRequest, RuntimeState
+from ..runtime import PERMISSION_MODES, PromptFallback, PromptRequest, QueuedPrompt, RuntimeState
 from ..session import Session, format_session_label, list_sessions
 from ..slash import SlashContext, SlashRegistry, dispatch_slash
 from ..wire import Line, PromptEcho, TurnEnded, TurnStarted, Wire, WireEvent
@@ -44,6 +44,13 @@ class AgentApp(App[None]):
     BINDINGS = [
         Binding("escape", "escape_key", "abort / close menu", show=False),
         Binding("ctrl+c", "abort_or_quit", "abort turn / quit", show=False),
+        Binding(
+            "ctrl+j",
+            "steer_queued",
+            "steer queued prompt",
+            show=False,
+            priority=True,
+        ),
         Binding(
             "ctrl+o",
             "toggle_last_fold",
@@ -89,7 +96,7 @@ class AgentApp(App[None]):
         self._on_session_changed = on_session_changed
 
         self._paste_cache = PasteCache()
-        self._job_queue: queue.Queue[str] = queue.Queue()
+        self._job_queue: queue.Queue[QueuedPrompt | str] = queue.Queue()
         self._busy = threading.Event()
         self._event_queue: queue.Queue[list[WireEvent]] = queue.Queue()
         self._wake_lock = threading.Lock()
@@ -160,47 +167,51 @@ class AgentApp(App[None]):
 
     # ---- Worker thread & wire drain -----------------------------------------
 
+    def _drain_pending_into_jobs(self) -> None:
+        """Move any remaining steered or queued prompts from RuntimeState into ``_job_queue``."""
+        for item in self._state.drain_steer():
+            self._job_queue.put(item)
+        for item in self._state.drain_input():
+            self._job_queue.put(item)
+
     def _work_loop(self) -> None:
         """Background worker thread executing agent turns and draining due cron jobs."""
         while True:
             if self._drain_pending is None:
-                text = self._job_queue.get()
+                job = self._job_queue.get()
             else:
                 try:
-                    text = self._job_queue.get(timeout=1.0)
+                    job = self._job_queue.get(timeout=1.0)
                 except queue.Empty:
-                    text = None
+                    job = None
 
-            if text == "__EXIT__":
+            if job == "__EXIT__":
                 self._busy.clear()
                 break
 
-            if text is not None:
+            if job is not None:
                 self._state.abort_event.clear()
                 self._busy.set()
                 try:
                     wire = Wire()
                     wire.sink = self._worker_sink
-                    self._worker_sink([TurnStarted()])
-                    self._run_turn(text, wire)
+                    if isinstance(job, QueuedPrompt):
+                        self._worker_sink([PromptEcho(job.display), TurnStarted()])
+                        prompt_text = job.prompt
+                    else:
+                        self._worker_sink([TurnStarted()])
+                        prompt_text = job
+                    self._run_turn(prompt_text, wire)
                 except Exception as exc:
                     detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
                     self._worker_sink([Line(f"[error] {exc}\n{detail}", markup=False)])
                 finally:
                     self._worker_sink([TurnEnded()])
-                    while not self._state.input_queue.empty():
-                        try:
-                            self._job_queue.put(self._state.input_queue.get_nowait())
-                        except queue.Empty:
-                            break
+                    self._drain_pending_into_jobs()
                     if self._job_queue.empty():
                         self._busy.clear()
 
-            while not self._state.input_queue.empty():
-                try:
-                    self._job_queue.put(self._state.input_queue.get_nowait())
-                except queue.Empty:
-                    break
+            self._drain_pending_into_jobs()
 
             if self._drain_pending is not None:
                 for prompt in self._drain_pending():
@@ -278,6 +289,9 @@ class AgentApp(App[None]):
 
     def _refresh_live(self) -> None:
         """Re-render the LivePanel widget."""
+        queued, steering = self._state.pending_prompts_snapshot()
+        self._live.queued_prompts = queued
+        self._live.steering_prompts = steering
         self.query_one(LivePanel).update(
             render_live(self._live, max(self.size.width, 1), time.monotonic())
         )
@@ -350,11 +364,11 @@ class AgentApp(App[None]):
             return
 
         expanded = self._paste_cache.expand(text)
-        self._commit_item(render_user_prompt(text))
         if self._busy.is_set():
-            self._state.input_queue.put(expanded)
-            self._commit_item(OutputChunk("[queued] will run after the current turn\n"))
+            self._state.enqueue_input(expanded, display=text)
+            self._refresh_live()
         else:
+            self._commit_item(render_user_prompt(text))
             self._job_queue.put(expanded)
 
     def _current_slash_context(self) -> SlashContext:
@@ -390,11 +404,11 @@ class AgentApp(App[None]):
                 )
             )
         if result.should_query:
-            self._commit_item(render_user_prompt(result.prompt))
             if self._busy.is_set():
-                self._state.input_queue.put(result.prompt)
-                self._commit_item(OutputChunk("[queued] will run after the current turn\n"))
+                self._state.enqueue_input(result.prompt, display=result.prompt)
+                self._refresh_live()
             else:
+                self._commit_item(render_user_prompt(result.prompt))
                 self._job_queue.put(result.prompt)
         if result.should_exit:
             self.exit()
@@ -580,6 +594,13 @@ class AgentApp(App[None]):
             self._state.abort_event.set()
         else:
             self.exit()
+
+    def action_steer_queued(self) -> None:
+        """Promote any queued user prompts into the mid-turn steer queue."""
+        if not self._busy.is_set():
+            return
+        if self._state.promote_to_steer() > 0:
+            self._refresh_live()
 
     def action_cycle_mode(self) -> None:
         """Cycle to the next permission mode and refresh the status bar."""

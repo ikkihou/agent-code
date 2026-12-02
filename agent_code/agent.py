@@ -36,7 +36,7 @@ from .tool_execution import (
     partition_tool_calls,
 )
 from .tools import ToolContext, ToolRegistry
-from .wire import ContextCompacted, Line, TextDelta, ThinkingDelta, Wire
+from .wire import ContextCompacted, Line, PromptEcho, TextDelta, ThinkingDelta, Wire
 
 _PARALLEL_READONLY_WORKERS = 4
 _MAX_CONTINUATIONS = 2
@@ -336,6 +336,24 @@ def run_agent(
 
         if not response.tool_calls:
             final = response.text or "".join(streamed_parts) or ""
+            steered = state.drain_steer()
+            if steered:
+                if not streamed_parts and final.strip():
+                    active_wire.send(TextDelta(text=final))
+                steer_prompts: list[str] = []
+                for item in steered:
+                    trace.append(f"steer: {item.prompt}")
+                    active_wire.send(PromptEcho(item.display))
+                    steer_prompts.append(item.prompt)
+                continuation_count = 0
+                last_tool_signature = None
+                repeat_tool_count = 0
+                messages.append({"role": "user", "content": "\n\n".join(steer_prompts)})
+                budget.add_estimate(estimate_message_tokens(messages[-1]))
+                if session is not None:
+                    session.append_messages(messages[-2:])
+                continue
+
             if state.permission_mode == "plan" and final.strip():
                 approved = approve_plan(state, final)
                 if state.abort_event.is_set():
@@ -411,6 +429,16 @@ def run_agent(
                     ),
                 }
             )
+        if not state.abort_event.is_set():
+            steered = state.drain_steer()
+            if steered:
+                for item in steered:
+                    trace.append(f"steer: {item.prompt}")
+                    active_wire.send(PromptEcho(item.display))
+                    tool_result_blocks.append({"type": "text", "text": item.prompt})
+                continuation_count = 0
+                last_tool_signature = None
+                repeat_tool_count = 0
         messages.append({"role": "user", "content": tool_result_blocks})
         budget.add_estimate(estimate_message_tokens(messages[-1]))
         if session is not None:

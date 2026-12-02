@@ -27,7 +27,7 @@ _MODE_CLASSES: dict[str, str] = {
 
 
 class PromptInput(TextArea):
-    """Multiline prompt editor (Enter submits, Ctrl+J/Alt+Enter/Shift+Enter inserts newline)."""
+    """Multiline prompt editor (Enter submits, Alt+Enter/Shift+Enter inserts newline)."""
 
     BINDINGS = [
         Binding("ctrl+c", "abort_input", "abort turn", priority=True, show=False),
@@ -144,7 +144,11 @@ class PromptInput(TextArea):
             event.prevent_default()
             self.post_message(self.Submitted(self.text))
             return
-        if key in ("ctrl+j", "alt+enter", "shift+enter"):
+        if key == "ctrl+j":
+            event.stop()
+            event.prevent_default()
+            return
+        if key in ("alt+enter", "shift+enter"):
             event.stop()
             event.prevent_default()
             self.insert("\n")
@@ -268,6 +272,7 @@ class HintBar(Static):
 
     HINTS: tuple[tuple[str, str], ...] = (
         ("esc", "interrupt"),
+        ("ctrl+j", "steer"),
         ("ctrl+c", "quit"),
         ("ctrl+o", "expand"),
         ("/", "commands"),

@@ -23,6 +23,8 @@ class LiveArea:
         self.stream_pending: str = ""
         self.open_paragraph: list[str] = []
         self.pending_preview: list[str] = []
+        self.queued_prompts: list[str] = []
+        self.steering_prompts: list[str] = []
         self.active_tool: str | None = None
         self.spinner_frame = 0
         self._in_code_fence = False
@@ -93,6 +95,14 @@ class LiveArea:
             out.append(("class:spinner", line))
         for preview_line in self.pending_preview:
             out.append(("class:preview", fit_width(preview_line, columns) + "\n"))
+        for steer_text in self.steering_prompts:
+            summary = " ".join(steer_text.split())
+            line = fit_width(f'↪ steering: "{summary}"', columns) + "\n"
+            out.append(("class:steer", line))
+        for queued_text in self.queued_prompts:
+            summary = " ".join(queued_text.split())
+            line = fit_width(f'⏳ queued: "{summary}"  (ctrl+j to steer)', columns) + "\n"
+            out.append(("class:queued", line))
         return out
 
 

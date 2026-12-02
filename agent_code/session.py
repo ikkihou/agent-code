@@ -390,8 +390,16 @@ class Session:
             for msg in self.history:
                 role = msg.get("role")
                 content = msg.get("content")
-                if role == "user" and isinstance(content, str) and content.strip():
-                    synthesized.append(render_user_prompt(content))
+                if role == "user":
+                    if isinstance(content, str) and content.strip():
+                        synthesized.append(render_user_prompt(content))
+                    elif isinstance(content, list):
+                        for block in content:
+                            if not isinstance(block, dict) or block.get("type") != "text":
+                                continue
+                            text = str(block.get("text", "")).strip()
+                            if text and not text.startswith("[system reminder]"):
+                                synthesized.append(render_user_prompt(text))
                 elif role == "assistant":
                     if isinstance(content, str) and content.strip():
                         synthesized.append(

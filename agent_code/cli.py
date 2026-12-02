@@ -292,9 +292,7 @@ def main_command(
     """Run ``agent-code`` in one-shot mode (when ``prompt`` is given) or interactive REPL mode."""
     resolved_cwd = cwd.resolve()
     session = _resolve_session(resolved_cwd, continue_latest=continue_, resume_id=resume)
-    resolved_model, resolved_permission_mode = _resolve_preferences(
-        session, model, permission_mode
-    )
+    resolved_model, resolved_permission_mode = _resolve_preferences(session, model, permission_mode)
 
     scheduler = CronScheduler(resolved_cwd)
     scheduler.start()

@@ -1582,3 +1582,149 @@ def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> N
         app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
+
+
+def test_busy_submit_queues_in_live_panel_and_ctrl_j_promotes_to_steer(tmp_path: Path) -> None:
+    """Submitting a prompt while busy displays it in LivePanel as queued (not yet in BlockLog),
+    and pressing Ctrl+J promotes it to steering without inserting a newline in PromptInput."""
+    from agent_code.ui.widgets import LivePanel
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.query_one(PromptInput)
+            live = app.query_one(LivePanel)
+            app._busy.set()
+            try:
+                await pilot.press(*"focus on tests")
+                await pilot.press("enter")
+                await pilot.pause()
+
+                assert prompt.text == ""
+                assert "focus on tests" not in _log_text(app)
+                live_plain = str(live.content)
+                assert '⏳ queued: "focus on tests"  (ctrl+j to steer)' in live_plain
+
+                # Typing text and pressing ctrl+j does not insert a newline in PromptInput;
+                # instead it promotes the queued message into steer_queue.
+                await pilot.press(*"draft")
+                await pilot.press("ctrl+j")
+                await pilot.pause()
+
+                assert prompt.text == "draft"
+                assert "\n" not in prompt.text
+                live_after = str(live.content)
+                assert '↪ steering: "focus on tests"' in live_after
+                assert "⏳ queued:" not in live_after
+                queued, steering = app._state.pending_prompts_snapshot()
+                assert queued == []
+                assert steering == ["focus on tests"]
+            finally:
+                app._state.drain_steer()
+                app._state.drain_input()
+                app._busy.clear()
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())
+
+
+def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path: Path) -> None:
+    """When a user queues a message during a running turn and presses Ctrl+J, run_agent
+    consumes the steer message after the current tool call, echoes it in BlockLog after
+    the StepBlock, and clears LivePanel's steering indicator."""
+    import threading
+
+    from agent_code.agent import run_agent
+    from agent_code.model import ModelResponse, ModelStreamEvent, ToolCall
+    from agent_code.tools import default_tools
+    from agent_code.ui.widgets import LivePanel
+    from agent_code.wire import Wire
+
+    step1_started = threading.Event()
+    release_step1 = threading.Event()
+
+    class _TwoStepBlockingProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages: list[list[dict[str, object]]] = []
+
+        def complete_stream(
+            self,
+            messages: list[dict[str, object]],
+            tools: list[object] | None = None,
+            system: str | None = None,
+            *,
+            signal: object = None,
+        ):
+            self.calls += 1
+            self.seen_messages.append([dict(m) for m in messages])
+            if self.calls == 1:
+                step1_started.set()
+                release_step1.wait(timeout=5.0)
+                response = ModelResponse(
+                    tool_calls=[ToolCall(id="c1", name="echo", arguments={"text": "step1"})],
+                    assistant_content=[
+                        {"type": "tool_use", "id": "c1", "name": "echo", "input": {"text": "step1"}}
+                    ],
+                )
+            else:
+                response = ModelResponse(text="final steered reply")
+                yield ModelStreamEvent(type="text_delta", text="final steered reply")
+            yield ModelStreamEvent(type="completed", response=response)
+
+    provider = _TwoStepBlockingProvider()
+    app = _make_app(tmp_path)
+
+    def _run_turn(line: str, wire: Wire) -> None:
+        run_agent(
+            line,
+            provider,
+            default_tools(),
+            app._state,
+            cwd=tmp_path,
+            wire=wire,
+        )
+
+    app._run_turn = _run_turn
+
+    async def run() -> None:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app._submit_text("initial request")
+
+            for _ in range(40):
+                await pilot.pause(0.02)
+                if step1_started.is_set():
+                    break
+            assert step1_started.is_set()
+            assert app._busy.is_set()
+
+            # Submit while busy -> enters normal queue
+            app._submit_text("steer instruction")
+            await pilot.pause()
+            live = app.query_one(LivePanel)
+            assert '⏳ queued: "steer instruction"' in str(live.content)
+
+            # Press ctrl+j -> promotes to steer
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+            assert '↪ steering: "steer instruction"' in str(live.content)
+
+            # Allow step 1 to finish tool execution and proceed to step 2
+            release_step1.set()
+            for _ in range(60):
+                await pilot.pause(0.03)
+                if not app._busy.is_set():
+                    break
+
+            assert not app._busy.is_set()
+            assert provider.calls == 2
+            log_plain = _log_text(app)
+            assert "initial request" in log_plain
+            assert "steer instruction" in log_plain
+            assert "final steered reply" in log_plain
+            assert "steering:" not in str(live.content)
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())
