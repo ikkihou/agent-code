@@ -104,3 +104,22 @@ def test_abort_returns_promptly_when_the_stream_read_stalls() -> None:
     assert aborted.is_set()
     assert not worker.is_alive()
     assert time.monotonic() - started < 1.5
+
+
+def test_bash_run_sync_aborts_promptly_when_signal_is_set(tmp_path: Any) -> None:
+    import sys
+
+    from agent_code.bash_runner import run_sync
+
+    signal = threading.Event()
+    threading.Timer(0.1, signal.set).start()
+    started = time.monotonic()
+    out = run_sync(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"',
+        tmp_path,
+        timeout=15,
+        signal=signal,
+    )
+    elapsed = time.monotonic() - started
+    assert out == "error: command interrupted by user"
+    assert elapsed < 3.0

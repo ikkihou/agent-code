@@ -35,3 +35,19 @@ def test_decode_subprocess_output_falls_back_to_preferred_legacy_encoding(
     monkeypatch.setattr("locale.getpreferredencoding", lambda do_setlocale=True: "gbk")
 
     assert decode_subprocess_output("\u4e2d\u6587".encode("gbk")) == "\u4e2d\u6587"
+
+
+def test_run_hook_command_aborts_promptly_when_signal_is_set(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    signal = threading.Event()
+    threading.Timer(0.1, signal.set).start()
+    command = f'"{sys.executable}" -c "import time; time.sleep(10)"'
+    started = time.monotonic()
+    success, output = _run_hook_command(command, {"event": "PreToolUse"}, tmp_path, signal=signal)
+    elapsed = time.monotonic() - started
+
+    assert success is False
+    assert output == "hook interrupted by user"
+    assert elapsed < 3.0

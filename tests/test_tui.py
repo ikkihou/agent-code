@@ -1457,3 +1457,94 @@ def test_completion_suggests_session_ids_for_resume_argument(tmp_path: Path) -> 
     assert [s.insert for s in suggestions] == [f"/resume {session.session_id}"]
     assert replace_len == len(f"/resume {session.session_id[:4]}")
     assert "refactor parser" in suggestions[0].meta
+
+
+def test_ctrl_c_during_active_approval_prompt_aborts_turn_and_unblocks_worker(
+    tmp_path: Path,
+) -> None:
+    """Pressing Ctrl+C while the worker is blocked in _ask_from_worker sets abort_event,
+    dismisses the approval menu, and unblocks the worker immediately."""
+    import threading
+
+    prompt_opened = threading.Event()
+    worker_result: list[tuple[bool, bool]] = []
+
+    def blocking_turn(line: str, wire: object) -> None:
+        ans = app._ask_from_worker(
+            {"type": "confirm", "message": "Run slow command?", "default": False}
+        )
+        worker_result.append((bool(ans), app._state.abort_event.is_set()))
+
+    async def run() -> None:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            menu = app.query_one("#completion", OptionList)
+            app._submit_text("do something")
+
+            for _ in range(30):
+                await pilot.pause(0.02)
+                if menu.display:
+                    prompt_opened.set()
+                    break
+            assert prompt_opened.is_set()
+            assert app._approval_ctrl is not None and app._approval_ctrl.is_active
+            assert app._busy.is_set()
+
+            await pilot.press("ctrl+c")
+            for _ in range(30):
+                await pilot.pause(0.02)
+                if not app._busy.is_set():
+                    break
+
+            assert not menu.display
+            assert not app._approval_ctrl.is_active
+            assert not app._busy.is_set()
+            assert worker_result == [(False, True)]
+            assert app.is_running
+        app._job_queue.put("__EXIT__")
+
+    app = _make_app(tmp_path)
+    app._run_turn = blocking_turn
+    asyncio.run(run())
+
+
+def test_external_abort_event_unblocks_ask_from_worker_and_dismisses_modal(
+    tmp_path: Path,
+) -> None:
+    """If abort_event is set externally while _ask_from_worker is waiting, the worker
+    unblocks within polling interval and cleans up the modal prompt on the UI thread."""
+    worker_result: list[str] = []
+
+    def blocking_turn(line: str, wire: object) -> None:
+        ans = app._ask_from_worker(
+            {"type": "choice", "question": "Pick one", "labels": ["A", "B"], "default": 0}
+        )
+        worker_result.append(str(ans))
+
+    async def run() -> None:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            menu = app.query_one("#completion", OptionList)
+            app._submit_text("ask me")
+
+            for _ in range(30):
+                await pilot.pause(0.02)
+                if menu.display:
+                    break
+            assert menu.display is True
+
+            app._state.abort_event.set()
+            for _ in range(30):
+                await pilot.pause(0.03)
+                if not app._busy.is_set() and not menu.display:
+                    break
+
+            assert not menu.display
+            assert app._approval_ctrl is not None and not app._approval_ctrl.is_active
+            assert not app._busy.is_set()
+            assert worker_result == ["0"]
+        app._job_queue.put("__EXIT__")
+
+    app = _make_app(tmp_path)
+    app._run_turn = blocking_turn
+    asyncio.run(run())

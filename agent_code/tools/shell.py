@@ -11,12 +11,14 @@ from .core import Tool, ToolContext
 
 def _git_status(args: dict[str, Any], ctx: ToolContext) -> str:
     """Run ``git status`` in ``ctx.cwd``."""
-    return run_sync("git status", ctx.cwd, timeout=10)
+    signal = ctx.state.abort_event if ctx.state is not None else None
+    return run_sync("git status", ctx.cwd, timeout=10, signal=signal)
 
 
 def _git_diff(args: dict[str, Any], ctx: ToolContext) -> str:
     """Run ``git diff`` in ``ctx.cwd``."""
-    return run_sync("git diff", ctx.cwd, timeout=10)
+    signal = ctx.state.abort_event if ctx.state is not None else None
+    return run_sync("git diff", ctx.cwd, timeout=10, signal=signal)
 
 
 def bash(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -37,7 +39,8 @@ def bash(args: dict[str, Any], ctx: ToolContext) -> str:
             f"{result['message']}"
         )
 
-    return run_sync(command, ctx.cwd, timeout=timeout)
+    signal = ctx.state.abort_event if ctx.state is not None else None
+    return run_sync(command, ctx.cwd, timeout=timeout, signal=signal)
 
 
 def tools() -> list[Tool]:

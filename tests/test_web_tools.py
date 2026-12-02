@@ -64,3 +64,39 @@ def test_web_fetch_returns_clear_error_for_private_url(tmp_path) -> None:
     out = web_fetch({"url": "http://127.0.0.1/"}, ToolContext(cwd=tmp_path))
     assert out.startswith("error:")
     assert "127.0.0.1" in out
+
+
+def test_web_fetch_aborts_promptly_when_abort_event_is_set(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+
+    from agent_code.runtime import RuntimeState
+    from agent_code.tools import ToolContext
+
+    release = threading.Event()
+    monkeypatch.setattr(web_module, "_resolve_host", lambda host, signal=None: ["93.184.216.34"])
+
+    class _StallingClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def get(self, *args, **kwargs):
+            release.wait(10.0)
+            raise RuntimeError("unreachable")
+
+        def close(self) -> None:
+            release.set()
+
+    monkeypatch.setattr(web_module.httpx, "Client", _StallingClient)
+
+    state = RuntimeState()
+    threading.Timer(0.1, state.abort_event.set).start()
+    started = time.monotonic()
+    out = web_fetch({"url": "https://example.com/"}, ToolContext(cwd=tmp_path, state=state))
+    elapsed = time.monotonic() - started
+    release.set()
+
+    assert out == "error: request interrupted by user"
+    assert elapsed < 1.5

@@ -18,7 +18,13 @@ from .context import (
 from .fs_safety import SkipPolicy, load_gitignore
 from .hooks import run_event_hooks
 from .memdir.store import load_index as load_memory_index
-from .model import ModelProvider, ModelRequestAborted, ModelResponse, ToolCall
+from .model import (
+    CancellationSignal,
+    ModelProvider,
+    ModelRequestAborted,
+    ModelResponse,
+    ToolCall,
+)
 from .project_memory import load_agent_md
 from .runtime import RuntimeState
 from .session import Session
@@ -178,9 +184,13 @@ def _find_continuation_prompt(
     final_text: str,
     continuation_count: int,
     cwd: Path,
+    *,
+    signal: CancellationSignal | None = None,
 ) -> tuple[str, str] | None:
     """Return ``(reason, user_prompt)`` when the turn should auto-continue, or None."""
     if continuation_count >= _MAX_CONTINUATIONS:
+        return None
+    if signal is not None and signal.is_set():
         return None
 
     if response.stop_reason == "max_tokens":
@@ -208,7 +218,9 @@ def _find_continuation_prompt(
         "cwd": str(cwd),
         "continuation_count": continuation_count,
     }
-    for hook in run_event_hooks("Stop", payload, cwd):
+    for hook in run_event_hooks("Stop", payload, cwd, signal=signal):
+        if signal is not None and signal.is_set():
+            return None
         if not hook["success"] and hook["output"].strip():
             forced = hook["output"].strip()
             return forced, f"continue: {forced}"
@@ -304,9 +316,14 @@ def run_agent(
         if not response.tool_calls:
             final = response.text or "".join(streamed_parts) or ""
             if state.permission_mode == "plan" and final.strip():
+                approved = approve_plan(state, final)
+                if state.abort_event.is_set():
+                    if session is not None:
+                        session.append_messages([messages[-1]])
+                    return _interrupted_result(messages, active_wire, trace)
                 feedback = (
                     "Plan approved. Implement it now."
-                    if approve_plan(state, final)
+                    if approved
                     else "Plan not approved. Revise the plan and present it again."
                 )
                 messages.append({"role": "user", "content": feedback})
@@ -320,7 +337,12 @@ def run_agent(
                 final,
                 continuation_count,
                 ctx.cwd,
+                signal=state.abort_event,
             )
+            if state.abort_event.is_set():
+                if session is not None:
+                    session.append_messages([messages[-1]])
+                return _interrupted_result(messages, active_wire, trace)
             if continuation is not None:
                 reason, continue_prompt = continuation
                 continuation_count += 1

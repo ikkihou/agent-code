@@ -62,7 +62,9 @@ def _truncate_diff(diff: str, max_lines: int = DIFF_PROMPT_MAX_LINES) -> str:
 
 def approve_plan(state: RuntimeState, plan_text: str) -> bool:
     """Ask the user to approve ``plan_text``; on approval, switch mode to ``acceptEdits``."""
-    if confirm_plan(state, plan_text):
+    if state.abort_event.is_set():
+        return False
+    if confirm_plan(state, plan_text) and not state.abort_event.is_set():
         state.set_permission_mode("acceptEdits")
         return True
     return False
@@ -235,6 +237,14 @@ def execute_one_tool_call(
         )
     )
 
+    if state.abort_event.is_set():
+        return _complete_call(
+            wire,
+            call,
+            _error_block(call.id, "error: interrupted by user"),
+            outcome="skipped",
+        )
+
     decision = decide_permission(
         PermissionRequest(
             tool_name=call.name,
@@ -246,7 +256,19 @@ def execute_one_tool_call(
     if decision.behavior == "deny":
         return _complete_call(wire, call, _error_block(call.id, f"error: {decision.message}"))
 
-    pre_hooks = run_tool_hooks("PreToolUse", call.name, call.arguments, ctx.cwd)
+    pre_hooks = run_tool_hooks(
+        "PreToolUse",
+        call.name,
+        call.arguments,
+        ctx.cwd,
+        signal=state.abort_event,
+    )
+    if state.abort_event.is_set():
+        return _complete_call(
+            wire,
+            call,
+            _error_block(call.id, "error: interrupted by user"),
+        )
     blocked = [h for h in pre_hooks if not h["success"]]
     if blocked:
         msg = "\n".join(f"  [hook] {h['command']}: {h['output']}" for h in blocked)
@@ -259,6 +281,12 @@ def execute_one_tool_call(
     if call.name == "exit_plan_mode":
         plan_summary = str(call.arguments.get("plan_summary", ""))
         if not approve_plan(state, plan_summary):
+            if state.abort_event.is_set():
+                return _complete_call(
+                    wire,
+                    call,
+                    _error_block(call.id, "error: interrupted by user"),
+                )
             obs = "Plan not approved. Revise the plan and call exit_plan_mode again"
             wire.send(Line(f"plan rejected: {obs}"))
             return _complete_call(wire, call, _error_block(call.id, obs), outcome="declined")
@@ -271,25 +299,33 @@ def execute_one_tool_call(
 
     if decision.behavior == "ask":
         block, declined = _confirm_or_intercept_ask(call, edit_preview, state, wire)
+        if state.abort_event.is_set():
+            return _complete_call(
+                wire,
+                call,
+                _error_block(call.id, "error: interrupted by user"),
+            )
         if block is not None:
             return _complete_call(wire, call, block, outcome="declined" if declined else "")
 
     result = tools.run(call, ctx)
+    is_aborted = state.abort_event.is_set()
     block = {
         "type": "tool_result",
         "tool_use_id": result.tool_call_id,
         "content": result.content,
-        "is_error": result.is_error,
+        "is_error": result.is_error or is_aborted,
     }
     _complete_call(wire, call, block)
 
-    if not result.is_error:
+    if not result.is_error and not is_aborted:
         for hook in run_tool_hooks(
             "PostToolUse",
             call.name,
             call.arguments,
             ctx.cwd,
             tool_result=result.content,
+            signal=state.abort_event,
         ):
             status = "ok" if hook["success"] else f"warning: {hook['output']}"
             wire.send(Line(f"hook: PostToolUse {call.name} {status}", markup=True))

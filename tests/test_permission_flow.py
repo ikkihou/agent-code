@@ -349,3 +349,36 @@ def test_execute_plan_boundary_calls_skips_other_tools(tmp_path):
     # exit_plan_mode itself runs; approval switches the mode to acceptEdits
     assert blocks[1]["content"] == "approved"
     assert state.permission_mode == "acceptEdits"
+
+
+def test_execute_one_tool_call_short_circuits_when_abort_event_is_set(tmp_path):
+    """When abort_event is set during confirmation of tool 1, tool 1 is marked as
+    interrupted and subsequent tools in the batch are skipped without prompting or running."""
+    ran: list[str] = []
+    prompts: list[dict] = []
+
+    def make_tracked(name: str) -> Tool:
+        return Tool(name, name, run=lambda args, ctx: ran.append(name) or "ok")
+
+    reg = _registry(make_tracked("bash"), make_tracked("file_write"))
+
+    def aborting_asker(request):
+        prompts.append(request)
+        state.abort_event.set()
+        return False
+
+    state = RuntimeState(asker=aborting_asker)
+    ctx = ToolContext(cwd=tmp_path, state=state)
+    wire, events = _collecting_wire()
+
+    b1 = execute_one_tool_call(_call("bash", command="echo 1"), ctx, state, reg, wire)
+    b2 = execute_one_tool_call(
+        _call("file_write", file_path="a.txt", content="hi"), ctx, state, reg, wire
+    )
+
+    assert b1["is_error"] is True
+    assert "interrupted by user" in b1["content"]
+    assert b2["is_error"] is True
+    assert "interrupted by user" in b2["content"]
+    assert ran == []
+    assert len(prompts) == 1

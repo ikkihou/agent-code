@@ -280,16 +280,46 @@ class AgentApp(App[None]):
     # ---- Interactive approval & choice prompts ------------------------------
 
     def _ask_from_worker(self, request: PromptRequest | PromptFallback) -> Any:
-        """Block the worker thread until the user answers ``request`` on the UI thread."""
+        """Block the worker thread until the user answers ``request`` or the turn is aborted."""
         assert isinstance(request, dict)
+        default_cancel: Any = "0" if request.get("type") == "choice" else False
+        if self._state.abort_event.is_set():
+            return default_cancel
         result_queue: queue.Queue[Any] = queue.Queue()
-        self.call_from_thread(self._begin_prompt, request, result_queue)
-        return result_queue.get()
+        try:
+            self.call_from_thread(self._begin_prompt, request, result_queue)
+        except RuntimeError:
+            return default_cancel
+        while True:
+            try:
+                return result_queue.get(timeout=0.05)
+            except queue.Empty:
+                if self._state.abort_event.is_set():
+                    try:
+                        self.call_from_thread(self._cancel_prompt_for_queue, result_queue)
+                    except RuntimeError:
+                        pass
+                    try:
+                        return result_queue.get(timeout=0.1)
+                    except queue.Empty:
+                        return default_cancel
 
     def _begin_prompt(self, request: PromptRequest, result_queue: queue.Queue[Any]) -> None:
         """Start an interactive approval or choice prompt via ApprovalController."""
+        if self._state.abort_event.is_set():
+            result_queue.put("0" if request.get("type") == "choice" else False)
+            return
         if self._approval_ctrl is not None:
             self._approval_ctrl.begin(request, result_queue)
+
+    def _cancel_prompt_for_queue(self, result_queue: queue.Queue[Any]) -> None:
+        """Dismiss the active approval or choice prompt if it is waiting on ``result_queue``."""
+        if (
+            self._approval_ctrl is not None
+            and self._approval_ctrl.pending is not None
+            and self._approval_ctrl.pending.result_queue is result_queue
+        ):
+            self._approval_ctrl.handle_key("escape")
 
     def _on_approval_changed(self, answer_chunk: OutputChunk | None) -> None:
         """Refresh UI panels when an approval prompt opens or resolves."""
@@ -525,6 +555,11 @@ class AgentApp(App[None]):
         """Copy selected text, abort an active turn, or exit the REPL when idle."""
         if self._copy_selection():
             return
+        if self._approval_ctrl is not None and self._approval_ctrl.is_active:
+            if self._busy.is_set():
+                self._state.abort_event.set()
+            self._approval_ctrl.handle_key("escape")
+            return
         if self._busy.is_set():
             self._state.abort_event.set()
         else:
@@ -585,5 +620,8 @@ def run_interactive_shell(
     try:
         app.run(inline=False, inline_no_clear=True)
     finally:
+        state.abort_event.set()
         state.asker = None
         app._job_queue.put("__EXIT__")
+        if hasattr(app, "_worker") and app._worker.is_alive():
+            app._worker.join(timeout=1.0)

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from pathlib import Path
 from typing import Any
 
 from rich.console import Console
 
+from .bash_runner import run_cancellable_subprocess
 from .fs_safety import decode_subprocess_output
+from .model import CancellationSignal
 
 HOOKS_FILE = "hooks.json"
 console = Console()
@@ -57,28 +58,30 @@ def _run_hook_command(
     input_data: dict[str, Any],
     cwd: Path,
     timeout: int = 30,
+    *,
+    signal: CancellationSignal | None = None,
 ) -> tuple[bool, str]:
     """Execute a hook command with ``input_data`` on stdin as UTF-8 JSON."""
     try:
         env = os.environ.copy()
         env.setdefault("PYTHONIOENCODING", "utf-8")
-        result = subprocess.run(
+        outcome = run_cancellable_subprocess(
             command,
-            shell=True,
-            cwd=str(cwd),
-            input=json.dumps(input_data, ensure_ascii=False).encode("utf-8"),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout,
+            cwd,
             env=env,
+            timeout=timeout,
+            input_bytes=json.dumps(input_data, ensure_ascii=False).encode("utf-8"),
+            signal=signal,
         )
+        if outcome.aborted:
+            return False, "hook interrupted by user"
+        if outcome.timed_out:
+            return False, "hook time out"
         output = (
-            decode_subprocess_output(result.stdout).strip()
-            or decode_subprocess_output(result.stderr).strip()
+            decode_subprocess_output(outcome.stdout).strip()
+            or decode_subprocess_output(outcome.stderr).strip()
         )
-        return result.returncode == 0, output
-    except subprocess.TimeoutExpired:
-        return False, "hook time out"
+        return outcome.returncode == 0, output
     except Exception as exc:
         return False, f"hook execution error: {exc}"
 
@@ -89,6 +92,8 @@ def run_tool_hooks(
     tool_input: dict[str, Any],
     cwd: Path,
     tool_result: str = "",
+    *,
+    signal: CancellationSignal | None = None,
 ) -> list[dict[str, Any]]:
     """Run all hooks matching ``tool_name`` for a tool lifecycle event (PreToolUse/PostToolUse)."""
     config = load_hooks(cwd)
@@ -97,6 +102,8 @@ def run_tool_hooks(
         if not _matches_tool_pattern(tool_name, entry.get("matcher", "*")):
             continue
         for cmd in _extract_hook_commands(entry):
+            if signal is not None and signal.is_set():
+                return results
             payload = {
                 "event": event,
                 "tool_name": tool_name,
@@ -104,7 +111,7 @@ def run_tool_hooks(
                 "tool_result": tool_result,
                 "cwd": str(cwd),
             }
-            success, output = _run_hook_command(cmd, payload, cwd)
+            success, output = _run_hook_command(cmd, payload, cwd, signal=signal)
             results.append(
                 {
                     "event": event,
@@ -121,6 +128,8 @@ def run_event_hooks(
     event: str,
     payload: dict[str, Any],
     cwd: Path,
+    *,
+    signal: CancellationSignal | None = None,
 ) -> list[dict[str, Any]]:
     """Run non-tool lifecycle hooks (such as ``Stop``) with ``payload`` on stdin."""
     config = load_hooks(cwd)
@@ -129,7 +138,9 @@ def run_event_hooks(
         if entry.get("matcher", "*") not in ("*", ""):
             continue
         for cmd in _extract_hook_commands(entry):
-            success, output = _run_hook_command(cmd, payload, cwd)
+            if signal is not None and signal.is_set():
+                return results
+            success, output = _run_hook_command(cmd, payload, cwd, signal=signal)
             results.append(
                 {
                     "event": event,
