@@ -6,8 +6,8 @@ import json
 
 from rich.markup import escape
 
+from ..approval import render_diff
 from ..output import OutputChunk, StyleAndText
-from ..prompt_ui import render_diff
 from ..wire import (
     CommandPreview,
     ContextCompacted,

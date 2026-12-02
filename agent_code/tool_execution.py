@@ -6,6 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .approval import (
+    confirm_command,
+    confirm_edit,
+    confirm_plan,
+    confirm_tool_use,
+    prompt_single_choice,
+    render_diff,
+)
 from .fs_safety import (
     apply_single_replace,
     check_mtime_conflict,
@@ -16,14 +24,6 @@ from .fs_safety import (
 from .hooks import run_tool_hooks
 from .model import ToolCall
 from .permissions import PermissionRequest, decide_permission
-from .prompt_ui import (
-    confirm_command,
-    confirm_edit,
-    confirm_plan,
-    confirm_tool_use,
-    prompt_single_choice,
-    render_diff,
-)
 from .runtime import RuntimeState
 from .tools import ToolContext, ToolRegistry
 from .wire import CommandPreview, DiffPreview, Line, ToolCallCompleted, ToolCallStarted, Wire

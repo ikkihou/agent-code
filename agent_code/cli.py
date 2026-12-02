@@ -13,10 +13,10 @@ from rich.console import Console
 from rich.markup import escape
 
 from .agent import build_system_prompt, run_agent
+from .approval import render_diff
 from .context import ContextBudget, estimate_messages_tokens, resolve_window
 from .model import create_provider
 from .output import TranscriptItem
-from .prompt_ui import render_diff
 from .runtime import PERMISSION_MODES, RuntimeState
 from .scheduler import CronScheduler
 from .session import Session, format_sessions_table

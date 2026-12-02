@@ -195,7 +195,7 @@ permission mode；焦点在输入框时显示终端硬件光标，供 macOS 输�
   命令的分支，但 REPL 在 `preview_lines()` 就 `continue` 了，永远走不到——只有 one-shot
   的 `_ConsoleWireSink` 会打印完整内容。随后 `_begin_prompt` 会用请求里的
   `header` + `detail` 覆盖这个字段，所以审批界面上的 `⏸` 行来自请求的 `header`
-  （`prompt_ui.py::_approval_header`），不是这条 wire 事件。
+  （`approval.py::_approval_header`），不是这条 wire 事件。
 - 其余（`Line` / `PromptEcho` / `ContextCompacted` 等）：flush 后交给
   `event_to_chunks()`。
 

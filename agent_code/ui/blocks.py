@@ -12,8 +12,8 @@ from textual.selection import Selection
 from textual.widget import Widget
 from textual.widgets import Collapsible, Static
 
+from ..approval import render_diff
 from ..output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
-from ..prompt_ui import render_diff
 from .events import format_tool_call
 from .render import chunk_to_text, diff_line_style
 from .theme import PALETTE
