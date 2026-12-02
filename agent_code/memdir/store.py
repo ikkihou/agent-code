@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from .paths import (
@@ -14,29 +15,32 @@ from .paths import (
 )
 from .types import MEMORY_TYPES, MemoryEntry, make_slug
 
+_MEMDIR_LOCK = threading.RLock()
+
 
 def load_index(cwd: Path) -> str | None:
     """Read ``MEMORY.md``, truncating to ``INDEX_MAX_LINES`` and ``INDEX_MAX_BYTES``."""
-    ipath = index_path(cwd)
-    if not ipath.exists():
-        return None
-    text = ipath.read_text(encoding="utf-8", errors="replace").strip()
-    if not text:
-        return None
+    with _MEMDIR_LOCK:
+        ipath = index_path(cwd)
+        if not ipath.exists():
+            return None
+        text = ipath.read_text(encoding="utf-8", errors="replace").strip()
+        if not text:
+            return None
 
-    lines = text.splitlines()
-    if len(lines) > INDEX_MAX_LINES:
-        header = lines[:2] if lines[0].startswith("#") else []
-        body = lines[2:] if header else lines
-        lines = header + body[-(INDEX_MAX_LINES - len(header)) :]
-        text = "\n".join(lines)
+        lines = text.splitlines()
+        if len(lines) > INDEX_MAX_LINES:
+            header = lines[:2] if lines[0].startswith("#") else []
+            body = lines[2:] if header else lines
+            lines = header + body[-(INDEX_MAX_LINES - len(header)) :]
+            text = "\n".join(lines)
 
-    text_bytes = text.encode("utf-8")
-    if len(text_bytes) > INDEX_MAX_BYTES:
-        truncated = text_bytes[:INDEX_MAX_BYTES].decode("utf-8", errors="replace")
-        last_nl = truncated.rfind("\n")
-        text = truncated[:last_nl] if last_nl > 0 else truncated
-    return text
+        text_bytes = text.encode("utf-8")
+        if len(text_bytes) > INDEX_MAX_BYTES:
+            truncated = text_bytes[:INDEX_MAX_BYTES].decode("utf-8", errors="replace")
+            last_nl = truncated.rfind("\n")
+            text = truncated[:last_nl] if last_nl > 0 else truncated
+        return text
 
 
 def _resolve_unique_topic_path(cwd: Path, mem_type: str, slug: str) -> Path:
@@ -78,64 +82,66 @@ def write_memory(cwd: Path, mem_type: str, title: str, body: str) -> MemoryEntry
     if mem_type not in MEMORY_TYPES:
         raise ValueError(f"unknown memory type: {mem_type}, expected one of {MEMORY_TYPES}")
 
-    ensure_memdir(cwd)
-    tpath = _resolve_unique_topic_path(cwd, mem_type, make_slug(title))
-    frontmatter = f"---\ntype: {mem_type}\ntitle: {title}\n---\n\n"
-    tpath.write_text(frontmatter + body, encoding="utf-8")
+    with _MEMDIR_LOCK:
+        ensure_memdir(cwd)
+        tpath = _resolve_unique_topic_path(cwd, mem_type, make_slug(title))
+        frontmatter = f"---\ntype: {mem_type}\ntitle: {title}\n---\n\n"
+        tpath.write_text(frontmatter + body, encoding="utf-8")
 
-    hook = _format_index_hook(body)
-    ipath = index_path(cwd)
-    index_line = f"- [{title}]({mem_type}/{tpath.name}) — {hook}\n"
-    if not ipath.exists():
-        ipath.write_text("# Memory Index\n\n" + index_line, encoding="utf-8")
-    else:
-        with open(ipath, "a", encoding="utf-8") as f:
-            f.write(index_line)
+        hook = _format_index_hook(body)
+        ipath = index_path(cwd)
+        index_line = f"- [{title}]({mem_type}/{tpath.name}) — {hook}\n"
+        if not ipath.exists():
+            ipath.write_text("# Memory Index\n\n" + index_line, encoding="utf-8")
+        else:
+            with open(ipath, "a", encoding="utf-8") as f:
+                f.write(index_line)
 
-    return MemoryEntry(
-        mem_type=mem_type,
-        title=title,
-        slug=tpath.stem,
-        body=body,
-        file_path=str(tpath.relative_to(cwd)),
-    )
+        return MemoryEntry(
+            mem_type=mem_type,
+            title=title,
+            slug=tpath.stem,
+            body=body,
+            file_path=str(tpath.relative_to(cwd)),
+        )
 
 
 def recall_memory(cwd: Path, query: str, top_k: int = 5) -> list[MemoryEntry]:
     """Search memory files by whitespace-delimited keywords, ranked by hit ratio and mtime."""
-    memdir = get_memdir(cwd)
-    if not memdir.is_dir():
-        return []
-    keywords = query.lower().split()
-    if not keywords:
-        return []
+    with _MEMDIR_LOCK:
+        memdir = get_memdir(cwd)
+        if not memdir.is_dir():
+            return []
+        keywords = query.lower().split()
+        if not keywords:
+            return []
 
-    scored: list[tuple[float, float, MemoryEntry]] = []
-    for mtype in MEMORY_TYPES:
-        type_dir = memdir / mtype
-        if not type_dir.is_dir():
-            continue
-        for md_file in type_dir.glob("*.md"):
-            text = md_file.read_text(encoding="utf-8", errors="replace")
-            text_lower = text.lower()
-            hits = sum(1 for kw in keywords if kw in text_lower)
-            if hits == 0:
+        scored: list[tuple[float, float, MemoryEntry]] = []
+        for mtype in MEMORY_TYPES:
+            type_dir = memdir / mtype
+            if not type_dir.is_dir():
                 continue
-            default_title = md_file.stem.replace("-", " ").title()
-            title, body = _parse_frontmatter(text, default_title)
-            scored.append(
-                (
-                    hits / len(keywords),
-                    md_file.stat().st_mtime,
-                    MemoryEntry(
-                        mem_type=mtype,
-                        title=title,
-                        slug=md_file.stem,
-                        body=body,
-                        file_path=str(md_file.relative_to(cwd)),
-                    ),
+            for md_file in type_dir.glob("*.md"):
+                text = md_file.read_text(encoding="utf-8", errors="replace")
+                text_lower = text.lower()
+                hits = sum(1 for kw in keywords if kw in text_lower)
+                if hits == 0:
+                    continue
+                default_title = md_file.stem.replace("-", " ").title()
+                title, body = _parse_frontmatter(text, default_title)
+                scored.append(
+                    (
+                        hits / len(keywords),
+                        md_file.stat().st_mtime,
+                        MemoryEntry(
+                            mem_type=mtype,
+                            title=title,
+                            slug=md_file.stem,
+                            body=body,
+                            file_path=str(md_file.relative_to(cwd)),
+                        ),
+                    )
                 )
-            )
 
-    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return [entry for _, _, entry in scored[:top_k]]
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [entry for _, _, entry in scored[:top_k]]

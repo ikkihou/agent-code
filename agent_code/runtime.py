@@ -41,32 +41,63 @@ class RuntimeState:
     asker: PromptAsker | None = None
     scheduler: CronScheduler | None = None
     on_preferences_changed: Callable[[], None] | None = None
+    _lock: threading.RLock = field(
+        default_factory=threading.RLock,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     def set_permission_mode(self, mode: str) -> None:
         """Set the permission mode and persist the change when a listener is attached."""
-        if self.permission_mode == mode:
-            return
-        self.permission_mode = mode
-        self._notify_preferences_changed()
+        with self._lock:
+            if self.permission_mode == mode:
+                return
+            self.permission_mode = mode
+            callback = self.on_preferences_changed
+        if callback is not None:
+            callback()
 
     def set_model(self, model: str) -> None:
         """Set the active model and persist the change when a listener is attached."""
-        if self.model == model:
-            return
-        self.model = model
-        self._notify_preferences_changed()
+        with self._lock:
+            if self.model == model:
+                return
+            self.model = model
+            callback = self.on_preferences_changed
+        if callback is not None:
+            callback()
 
     def _notify_preferences_changed(self) -> None:
         """Invoke the persistence callback if the frontend registered one."""
-        if self.on_preferences_changed is not None:
-            self.on_preferences_changed()
+        with self._lock:
+            callback = self.on_preferences_changed
+        if callback is not None:
+            callback()
 
     def cycle_permission_mode(self) -> str:
         """Advance to the next permission mode and return it."""
-        idx = (
-            PERMISSION_MODES.index(self.permission_mode)
-            if self.permission_mode in PERMISSION_MODES
-            else 0
-        )
-        self.set_permission_mode(PERMISSION_MODES[(idx + 1) % len(PERMISSION_MODES)])
-        return self.permission_mode
+        with self._lock:
+            idx = (
+                PERMISSION_MODES.index(self.permission_mode)
+                if self.permission_mode in PERMISSION_MODES
+                else 0
+            )
+            next_mode = PERMISSION_MODES[(idx + 1) % len(PERMISSION_MODES)]
+            self.set_permission_mode(next_mode)
+            return self.permission_mode
+
+    def get_todos(self) -> list[TodoItem]:
+        """Return a thread-safe snapshot of the current todo items."""
+        with self._lock:
+            return list(self.todo_store)
+
+    def set_todos(self, items: list[TodoItem]) -> None:
+        """Replace the session todo list atomically."""
+        with self._lock:
+            self.todo_store = list(items)
+
+    def clear_todos(self) -> None:
+        """Clear all items from the session todo list atomically."""
+        with self._lock:
+            self.todo_store.clear()

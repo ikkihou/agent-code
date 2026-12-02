@@ -219,3 +219,41 @@ def test_replay_items_falls_back_to_history_when_sidecar_missing(tmp_path: Path)
     assert len(items) == 2
     assert isinstance(items[0], OutputChunk) and "hello from history" in items[0].text
     assert isinstance(items[1], OutputChunk) and "reply from history" in items[1].text
+
+
+def test_session_concurrent_message_and_preference_writes_do_not_corrupt_jsonl(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    session = Session.create(tmp_path)
+    errors: list[Exception] = []
+
+    def write_messages() -> None:
+        try:
+            for i in range(40):
+                session.append_messages([{"role": "user", "content": f"msg-{i}"}])
+                session.append_transcript(OutputChunk(f"chunk-{i}\n"))
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    def write_prefs() -> None:
+        try:
+            modes = ("default", "acceptEdits", "plan", "fullAccess")
+            for i in range(40):
+                session.save_preferences(permission_mode=modes[i % 4], model=f"model-{i}")
+                _ = session.history
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    t1 = threading.Thread(target=write_messages)
+    t2 = threading.Thread(target=write_prefs)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert not errors
+    assert len(session.history) == 40
+    assert len(session.transcript_items) == 40
+    assert session.preferences == {"permission_mode": "fullAccess", "model": "model-39"}

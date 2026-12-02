@@ -85,3 +85,15 @@ def test_undo_slash_rejects_path_escaping_cwd(tmp_path: Path) -> None:
     result = dispatch_slash("/undo ../secret.txt", _ctx(tmp_path))
     assert result.handled is True
     assert result.message.startswith("error:")
+
+
+def test_concurrent_backups_in_same_millisecond_preserve_all_snapshots(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "rapid.txt"
+    target.write_text("v0", encoding="utf-8")
+    p1 = backup(tmp_path, target, "v1")
+    p2 = backup(tmp_path, target, "v2")
+    assert p1 is not None and p2 is not None
+    assert p1 != p2
+    assert p1.exists() and p2.exists()

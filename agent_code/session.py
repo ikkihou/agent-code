@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,6 +18,19 @@ from .output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
 
 PREFERENCES_KIND = "session_preferences"
 _PREVIEW_MAX_CHARS = 60
+_FILE_LOCKS_GUARD = threading.Lock()
+_FILE_LOCKS: dict[Path, threading.RLock] = {}
+
+
+def _get_file_lock(path: Path) -> threading.RLock:
+    """Return a shared re-entrant lock for ``path`` across Session instances."""
+    resolved = path.resolve()
+    with _FILE_LOCKS_GUARD:
+        lock = _FILE_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _FILE_LOCKS[resolved] = lock
+        return lock
 
 
 @dataclass(frozen=True)
@@ -206,6 +220,7 @@ class Session:
         self.session_id = session_id
         self.file_path = file_path
         self.resumed = resumed
+        self._lock = _get_file_lock(file_path)
 
     @classmethod
     def create(cls, cwd: Path) -> Session:
@@ -256,71 +271,75 @@ class Session:
     @property
     def preferences(self) -> dict[str, str] | None:
         """Return the latest persisted permission mode and model, if any."""
-        if not self.file_path.exists():
-            return None
+        with self._lock:
+            if not self.file_path.exists():
+                return None
 
-        latest: dict[str, str] | None = None
-        for line in self.file_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(data, dict) or data.get("kind") != PREFERENCES_KIND:
-                continue
-            permission_mode = data.get("permission_mode")
-            model = data.get("model")
-            if isinstance(permission_mode, str) and isinstance(model, str):
-                latest = {"permission_mode": permission_mode, "model": model}
-        return latest
+            latest: dict[str, str] | None = None
+            for line in self.file_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(data, dict) or data.get("kind") != PREFERENCES_KIND:
+                    continue
+                permission_mode = data.get("permission_mode")
+                model = data.get("model")
+                if isinstance(permission_mode, str) and isinstance(model, str):
+                    latest = {"permission_mode": permission_mode, "model": model}
+            return latest
 
     def save_preferences(self, *, permission_mode: str, model: str) -> None:
         """Persist the active permission mode and model, skipping unchanged values."""
-        preferences = {"permission_mode": permission_mode, "model": model}
-        if self.preferences == preferences:
-            return
-        record = {
-            "kind": PREFERENCES_KIND,
-            "permission_mode": permission_mode,
-            "model": model,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-        with open(self.file_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        with self._lock:
+            preferences = {"permission_mode": permission_mode, "model": model}
+            if self.preferences == preferences:
+                return
+            record = {
+                "kind": PREFERENCES_KIND,
+                "permission_mode": permission_mode,
+                "model": model,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            with open(self.file_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
     @property
     def history(self) -> list[dict[str, Any]]:
         """Read valid ``role``/``content`` message dicts from the session JSONL file."""
-        if not self.file_path.exists():
-            return []
+        with self._lock:
+            if not self.file_path.exists():
+                return []
 
-        messages: list[dict[str, Any]] = []
-        for line in self.file_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(data, dict) or "role" not in data or "content" not in data:
-                continue
-            messages.append({"role": data["role"], "content": data["content"]})
-        return messages
+            messages: list[dict[str, Any]] = []
+            for line in self.file_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(data, dict) or "role" not in data or "content" not in data:
+                    continue
+                messages.append({"role": data["role"], "content": data["content"]})
+            return messages
 
     def append_messages(self, messages: list[dict[str, Any]]) -> None:
         """Append messages with a UTC timestamp to the session JSONL file."""
-        now = datetime.now(timezone.utc).isoformat()
-        with open(self.file_path, "a", encoding="utf-8") as f:
-            for msg in messages:
-                record = {
-                    "role": msg["role"],
-                    "content": msg["content"],
-                    "timestamp": now,
-                }
-                f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        with self._lock:
+            now = datetime.now(timezone.utc).isoformat()
+            with open(self.file_path, "a", encoding="utf-8") as f:
+                for msg in messages:
+                    record = {
+                        "role": msg["role"],
+                        "content": msg["content"],
+                        "timestamp": now,
+                    }
+                    f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
     @property
     def transcript_path(self) -> Path:
@@ -332,25 +351,27 @@ class Session:
         record = _serialize_transcript_item(item)
         if record is None:
             return
-        with open(self.transcript_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        with self._lock:
+            with open(self.transcript_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
     @property
     def transcript_items(self) -> list[TranscriptItem]:
         """Read back all structured render items from the transcript sidecar."""
-        if not self.transcript_path.exists():
-            return []
-        items: list[TranscriptItem] = []
-        for line in self.transcript_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            items.append(_parse_transcript_item(data))
-        return items
+        with self._lock:
+            if not self.transcript_path.exists():
+                return []
+            items: list[TranscriptItem] = []
+            for line in self.transcript_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                items.append(_parse_transcript_item(data))
+            return items
 
     @property
     def transcript_chunks(self) -> list[OutputChunk]:
@@ -359,28 +380,31 @@ class Session:
 
     def replay_items(self) -> list[TranscriptItem]:
         """Return transcript sidecar items, or synthesize items from message history if absent."""
-        items = self.transcript_items
-        if items:
-            return items
-        from .ui.events import render_user_prompt
+        with self._lock:
+            items = self.transcript_items
+            if items:
+                return items
+            from .ui.events import render_user_prompt
 
-        synthesized: list[TranscriptItem] = []
-        for msg in self.history:
-            role = msg.get("role")
-            content = msg.get("content")
-            if role == "user" and isinstance(content, str) and content.strip():
-                synthesized.append(render_user_prompt(content))
-            elif role == "assistant":
-                if isinstance(content, str) and content.strip():
-                    synthesized.append(
-                        OutputChunk(content.rstrip("\n") + "\n\n", format="markdown")
-                    )
-                elif isinstance(content, list):
-                    for block in content:
-                        if not isinstance(block, dict):
-                            continue
-                        if block.get("type") == "text":
-                            text = str(block.get("text", "")).strip()
-                            if text:
-                                synthesized.append(OutputChunk(text + "\n\n", format="markdown"))
-        return synthesized
+            synthesized: list[TranscriptItem] = []
+            for msg in self.history:
+                role = msg.get("role")
+                content = msg.get("content")
+                if role == "user" and isinstance(content, str) and content.strip():
+                    synthesized.append(render_user_prompt(content))
+                elif role == "assistant":
+                    if isinstance(content, str) and content.strip():
+                        synthesized.append(
+                            OutputChunk(content.rstrip("\n") + "\n\n", format="markdown")
+                        )
+                    elif isinstance(content, list):
+                        for block in content:
+                            if not isinstance(block, dict):
+                                continue
+                            if block.get("type") == "text":
+                                text = str(block.get("text", "")).strip()
+                                if text:
+                                    synthesized.append(
+                                        OutputChunk(text + "\n\n", format="markdown")
+                                    )
+            return synthesized

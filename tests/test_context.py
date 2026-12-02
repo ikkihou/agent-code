@@ -183,6 +183,23 @@ def test_budget_window_is_never_zero() -> None:
     assert ContextBudget(window_tokens=0).window_tokens == 1
 
 
+def test_budget_snapshot_and_reset_all_are_consistent() -> None:
+    budget = ContextBudget(window_tokens=1000)
+    budget.record_compaction(0.85, 0.50, 8)
+    snap = budget.snapshot()
+    assert snap.compactions == 1
+    assert snap.estimated_tokens == 500
+    assert snap.last_summarized_messages == 8
+
+    budget.reset_all(120)
+    snap2 = budget.snapshot()
+    assert snap2.compactions == 0
+    assert snap2.last_before_ratio == 0.0
+    assert snap2.last_after_ratio == 0.0
+    assert snap2.last_summarized_messages == 0
+    assert snap2.estimated_tokens == 120
+
+
 # ---- window resolution -----------------------------------------------------
 
 

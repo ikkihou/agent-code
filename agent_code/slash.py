@@ -133,21 +133,22 @@ def _cmd_context(_args: list[str], ctx: SlashContext) -> SlashResult:
             ]
         )
     else:
+        snap = budget.snapshot()
         lines.extend(
             [
-                f"context window: {budget.window_tokens:,} tokens",
+                f"context window: {snap.window_tokens:,} tokens",
                 (
-                    f"context usage: {ratio_bar(budget.usage_ratio)} "
-                    f"({budget.estimated_tokens:,} tokens estimated)"
+                    f"context usage: {ratio_bar(snap.usage_ratio)} "
+                    f"({snap.estimated_tokens:,} tokens estimated)"
                 ),
-                f"compact threshold: {budget.compact_threshold:.0%}",
+                f"compact threshold: {snap.compact_threshold:.0%}",
             ]
         )
-        if budget.compactions:
+        if snap.compactions:
             lines.append(
-                f"last compaction: {budget.last_before_ratio:.0%} → "
-                f"{budget.last_after_ratio:.0%} "
-                f"({budget.last_summarized_messages} messages summarized)"
+                f"last compaction: {snap.last_before_ratio:.0%} → "
+                f"{snap.last_after_ratio:.0%} "
+                f"({snap.last_summarized_messages} messages summarized)"
             )
         else:
             lines.append("last compaction: (none)")
@@ -307,7 +308,7 @@ def _cmd_todo(_args: list[str], ctx: SlashContext) -> SlashResult:
     """Format the current session todo list."""
     from .tools.todo import format_todo_list
 
-    items = ctx.state.todo_store if ctx.state else []
+    items = ctx.state.get_todos() if ctx.state else []
     return SlashResult(handled=True, message=format_todo_list(items))
 
 

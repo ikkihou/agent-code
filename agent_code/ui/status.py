@@ -62,15 +62,15 @@ def _context_fragments(state: RuntimeState) -> list[StyleAndText]:
     budget = state.context_budget
     if budget is None:
         return []
-    ratio = budget.usage_ratio
-    if ratio >= 0.9:
+    snap = budget.snapshot()
+    if snap.usage_ratio >= 0.9:
         token = "ctx.critical"
-    elif budget.should_compact() or ratio >= 0.7:
+    elif snap.should_compact or snap.usage_ratio >= 0.7:
         token = "ctx.hot"
     else:
         token = "seg.ctx"
-    bar = ratio_bar(ratio, width=10)
-    return [(_toolbar_style(token), f"  {bar} ({_format_token_count(budget.window_tokens)})")]
+    bar = ratio_bar(snap.usage_ratio, width=10)
+    return [(_toolbar_style(token), f"  {bar} ({_format_token_count(snap.window_tokens)})")]
 
 
 def _model_fragments(state: RuntimeState) -> list[StyleAndText]:

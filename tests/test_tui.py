@@ -1548,3 +1548,37 @@ def test_external_abort_event_unblocks_ask_from_worker_and_dismisses_modal(
     app = _make_app(tmp_path)
     app._run_turn = blocking_turn
     asyncio.run(run())
+
+
+def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> None:
+    """While a turn is running (_busy is set), /undo and /resume <id> are blocked
+    so the UI thread cannot overwrite files or swap sessions mid-turn."""
+    from agent_code.file_history import backup
+    from agent_code.session import Session
+
+    target_file = tmp_path / "code.py"
+    target_file.write_text("original\n", encoding="utf-8")
+    backup(tmp_path, target_file, "original\n")
+    target_file.write_text("in-flight edit\n", encoding="utf-8")
+    other_session = Session.create(tmp_path)
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app._busy.set()
+            try:
+                app._submit_text("/undo code.py")
+                app._submit_text(f"/resume {other_session.session_id}")
+                await pilot.pause()
+
+                log_text = _log_text(app)
+                assert "Cannot /undo while a turn is running." in log_text
+                assert "Cannot /resume while a turn is running." in log_text
+                assert target_file.read_text(encoding="utf-8") == "in-flight edit\n"
+                assert app.session is None
+            finally:
+                app._busy.clear()
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())

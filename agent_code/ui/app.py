@@ -172,6 +172,7 @@ class AgentApp(App[None]):
                     text = None
 
             if text == "__EXIT__":
+                self._busy.clear()
                 break
 
             if text is not None:
@@ -187,10 +188,19 @@ class AgentApp(App[None]):
                     self._worker_sink([Line(f"[error] {exc}\n{detail}", markup=False)])
                 finally:
                     self._worker_sink([TurnEnded()])
-                    self._busy.clear()
+                    while not self._state.input_queue.empty():
+                        try:
+                            self._job_queue.put(self._state.input_queue.get_nowait())
+                        except queue.Empty:
+                            break
+                    if self._job_queue.empty():
+                        self._busy.clear()
 
             while not self._state.input_queue.empty():
-                self._job_queue.put(self._state.input_queue.get())
+                try:
+                    self._job_queue.put(self._state.input_queue.get_nowait())
+                except queue.Empty:
+                    break
 
             if self._drain_pending is not None:
                 for prompt in self._drain_pending():
@@ -356,6 +366,12 @@ class AgentApp(App[None]):
 
     def _route_slash_command(self, text: str) -> bool:
         """Execute a slash command locally and commit its output."""
+        cmd_tokens = text[1:].strip().split()
+        cmd_name = cmd_tokens[0] if cmd_tokens else ""
+        if self._busy.is_set() and cmd_name in ("resume", "undo"):
+            self._commit_item(OutputChunk(f"Cannot /{cmd_name} while a turn is running.\n"))
+            return True
+
         result = dispatch_slash(text, self._current_slash_context())
         if not result.handled:
             return False
@@ -375,7 +391,11 @@ class AgentApp(App[None]):
             )
         if result.should_query:
             self._commit_item(render_user_prompt(result.prompt))
-            self._job_queue.put(result.prompt)
+            if self._busy.is_set():
+                self._state.input_queue.put(result.prompt)
+                self._commit_item(OutputChunk("[queued] will run after the current turn\n"))
+            else:
+                self._job_queue.put(result.prompt)
         if result.should_exit:
             self.exit()
         return True
@@ -459,13 +479,9 @@ class AgentApp(App[None]):
         )
 
         if self._state.context_budget is not None:
-            self._state.context_budget.compactions = 0
-            self._state.context_budget.last_before_ratio = 0.0
-            self._state.context_budget.last_after_ratio = 0.0
-            self._state.context_budget.last_summarized_messages = 0
-            self._state.context_budget.reset(estimate_messages_tokens(session.history))
+            self._state.context_budget.reset_all(estimate_messages_tokens(session.history))
 
-        self._state.todo_store.clear()
+        self._state.clear_todos()
         self._session = session
         self._on_transcript = session.append_transcript
         if self._on_session_changed is not None:

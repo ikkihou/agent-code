@@ -31,7 +31,7 @@ def todo_write(args: dict[str, Any], ctx: ToolContext) -> str:
         )
         for t in args.get("todos", [])
     ]
-    state.todo_store = items
+    state.set_todos(items)
 
     lines = [format_todo_list(items), "", "Todos updated"]
     completed = sum(1 for t in items if t.status == "completed")
@@ -47,7 +47,7 @@ def todo_write(args: dict[str, Any], ctx: ToolContext) -> str:
 def todo_read(args: dict[str, Any], ctx: ToolContext) -> str:
     """Return the formatted current todo list."""
     state = ctx.state
-    return format_todo_list(state.todo_store) if state else "(no todos)"
+    return format_todo_list(state.get_todos()) if state else "(no todos)"
 
 
 def tools() -> list[Tool]:
