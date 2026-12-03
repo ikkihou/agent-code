@@ -83,9 +83,9 @@ def format_prompt_answer(request: PromptRequest, answer: str) -> OutputChunk:
         answer_role = "prompt.answer.no"
     else:
         answer_role = "prompt.answer"
-    text = f"? {question} → {answer}\n"
+    text = f"{question} → {answer}\n"
     spans = (
-        Span("? ", "prompt.question.mark"),
+        # Span("? ", "prompt.question.mark"),
         Span(question, "prompt.question"),
         Span(" → ", "prompt.arrow"),
         Span(answer, answer_role),
@@ -155,9 +155,9 @@ class ApprovalController:
         )
         self._menu.highlighted = default_idx
         self._menu.border_title = (
-            "◈ choose option · ↑↓/⏎ select · esc cancel"
+            "󰘨 choose option · ↑↓/󰌑 select · esc cancel"
             if request.get("type") == "choice"
-            else "⛨ approval required · y/n/a or ↑↓/⏎"
+            else "󰒃 approval required · y/n/a or ↑↓/󰌑"
         )
         self._menu.display = True
         self._question_line.update(

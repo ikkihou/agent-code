@@ -91,17 +91,17 @@ class LiveArea:
             spinner = SPINNER_FRAMES[self.spinner_frame % len(SPINNER_FRAMES)]
             elapsed = max(0, int(now - self.turn_started_at))
             activity = self.active_tool if self.active_tool else "thinking"
-            line = f"{spinner} {activity} · {elapsed}s  esc to interrupt\n"
+            line = f"{spinner} {activity} · {elapsed}s  esc to interrupt"
             out.append(("class:spinner", line))
         for preview_line in self.pending_preview:
-            out.append(("class:preview", fit_width(preview_line, columns) + "\n"))
+            out.append(("class:preview", fit_width(preview_line, columns)))
         for steer_text in self.steering_prompts:
             summary = " ".join(steer_text.split())
-            line = fit_width(f'↪ steering: "{summary}"', columns) + "\n"
+            line = fit_width(f'↪ steering: "{summary}"', columns)
             out.append(("class:steer", line))
         for queued_text in self.queued_prompts:
             summary = " ".join(queued_text.split())
-            line = fit_width(f'⏳ queued: "{summary}"  (ctrl+j to steer)', columns) + "\n"
+            line = fit_width(f'⏳ queued: "{summary}"  (ctrl+j to steer)', columns)
             out.append(("class:queued", line))
         return out
 
