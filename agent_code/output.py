@@ -183,6 +183,44 @@ def _markdown_console(width: int) -> Console:
     return console
 
 
+def _is_blank_line(line: list[StyleAndText]) -> bool:
+    """Return True when every fragment in a visual line is whitespace."""
+    return not any(piece.strip() for _, piece in line)
+
+
+def _split_fragment_lines(fragments: list[StyleAndText]) -> list[list[StyleAndText]]:
+    """Split styled fragments into visual lines, preserving the style of each piece."""
+    lines: list[list[StyleAndText]] = [[]]
+    for frag_style, text in fragments:
+        for index, part in enumerate(text.split("\n")):
+            if index:
+                lines.append([])
+            if part:
+                lines[-1].append((frag_style, part))
+    return lines
+
+
+def _trim_block_padding(fragments: list[StyleAndText]) -> list[StyleAndText]:
+    """Remove the blank lines Rich Markdown wraps around standalone block constructs.
+
+    Every ``OutputChunk`` is rendered as its own Markdown document, so the blank line
+    Rich inserts before a fenced code block, list, quote, or table duplicates the blank
+    row the previous block already ends with; fenced code and tables also keep trailing
+    padding rows. Trimming both ends to the block's content plus one trailing newline
+    keeps stacked blocks separated by exactly one blank line.
+    """
+    lines = _split_fragment_lines(fragments)
+    while lines and _is_blank_line(lines[0]):
+        lines.pop(0)
+    while lines and _is_blank_line(lines[-1]):
+        lines.pop()
+    trimmed: list[StyleAndText] = []
+    for line in lines:
+        trimmed.extend(line)
+        trimmed.append(("", "\n"))
+    return trimmed
+
+
 def markdown_fragments(text: str, width: int | None = None) -> list[StyleAndText]:
     """Render Markdown text into ``(style, text)`` fragments wrapped at ``width`` columns."""
     wrap_width = width if width is not None and width > 0 else _MD_DEFAULT_WIDTH
@@ -194,6 +232,7 @@ def markdown_fragments(text: str, width: int | None = None) -> list[StyleAndText
             if segment.text
         ]
 
+    segments = _trim_block_padding(segments)
     merged: list[StyleAndText] = []
     for frag_style, piece in segments:
         if merged and merged[-1][0] == frag_style:

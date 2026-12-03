@@ -90,6 +90,36 @@ def test_markdown_rendering_emits_only_palette_colors() -> None:
     )
 
 
+def test_markdown_block_chunks_are_trimmed_to_their_content() -> None:
+    """Standalone block constructs must not carry Rich's separator or padding blank lines.
+
+    Every transcript paragraph renders as its own Markdown document, so Rich's leading
+    blank line before a code fence/list/quote/table (plus the trailing padding inside
+    fenced code) would stack with the previous block's blank row and show two blank lines.
+    """
+    for text in (
+        "```python\nx = 1\n```\n\n",
+        "- a\n- b\n\n",
+        "> quote\n\n",
+        "| a | b |\n|---|---|\n| 1 | 2 |\n\n",
+    ):
+        rendered = "".join(piece for _, piece in markdown_fragments(text, width=40))
+        assert rendered, text
+        assert not rendered.startswith("\n"), text
+        assert rendered.endswith("\n") and not rendered.endswith("\n\n"), text
+
+
+def test_markdown_keeps_blank_lines_inside_a_code_block() -> None:
+    """Trimming only removes edge padding, never blank lines inside the content."""
+    rendered = "".join(
+        piece for _, piece in markdown_fragments("```python\na\n\nb\n```\n\n", width=40)
+    )
+    lines = [line.strip() for line in rendered.split("\n")]
+    assert lines[0] == "a"
+    assert lines[1] == ""
+    assert lines[2] == "b"
+
+
 def test_markdown_console_is_reused_per_width() -> None:
     """Markdown rendering reuses one Console per wrap width instead of building a new one."""
     _markdown_consoles.clear()

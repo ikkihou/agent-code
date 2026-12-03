@@ -696,6 +696,27 @@ def test_block_log_puts_one_blank_row_between_blocks(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def test_code_block_keeps_one_blank_row_between_prose(tmp_path: Path) -> None:
+    """Fenced code rendered as its own TextBlock must not add a second blank row."""
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(80, 30)) as pilot:
+            await pilot.pause()
+            log = app.query_one(BlockLog)
+            log.append_chunk(OutputChunk("Here:\n\n", format="markdown"))
+            log.append_chunk(OutputChunk("```py\nx = 1\n```\n\n", format="markdown"))
+            log.append_chunk(OutputChunk("Done.\n", format="markdown"))
+            await pilot.pause()
+
+            blocks = [child for child in log.children if isinstance(child, TextBlock)]
+            assert [block.region.y for block in blocks] == [0, 2, 4]
+            assert all(block.size.height == 2 for block in blocks)
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())
+
+
 def test_format_step_title_counts_thinking_and_tools() -> None:
     assert format_step_title(1, 0) == "✻ 1 thinking"
     assert format_step_title(2, 0) == "✻ 2 thinking"
