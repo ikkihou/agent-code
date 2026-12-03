@@ -19,8 +19,7 @@ from agent_code.output import (
     _markdown_consoles,
     markdown_fragments,
 )
-from agent_code.palette import PALETTE
-from agent_code.theme import TOKENS, style
+from agent_code.theme import PALETTE, TOKENS, style
 
 _HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -55,11 +54,11 @@ def _palette_colors() -> set[str]:
 
 
 def test_output_layer_does_not_import_the_ui_toolkit() -> None:
-    """``agent_code.output`` and ``agent_code.palette`` stay usable without Textual."""
+    """``agent_code.output`` and ``agent_code.theme`` stay usable without Textual."""
     code = (
         "import sys\n"
         "import agent_code.output\n"
-        "import agent_code.palette\n"
+        "import agent_code.theme\n"
         "loaded = sorted(m for m in sys.modules if m.split('.')[0] in {'textual', 'agent_code.ui'})\n"
         "assert not loaded, loaded\n"
     )
@@ -139,7 +138,7 @@ def test_python_renderers_have_no_hex_literals() -> None:
 
 def test_palette_is_only_referenced_by_theme_modules() -> None:
     """Backend/renderer modules go through ``agent_code.theme``, not ``PALETTE`` directly."""
-    allowed = {"theme.py", "palette.py", "ui\\theme.py", "ui/theme.py"}
+    allowed = {"theme.py", "ui\\theme.py", "ui/theme.py"}
     offenders: list[str] = []
     for path in Path(output_module.__file__).parent.rglob("*.py"):
         rel = str(path.relative_to(Path(output_module.__file__).parent))

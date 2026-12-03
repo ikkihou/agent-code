@@ -22,7 +22,7 @@
 
 ### 背景
 
-- 颜色真值已集中在 `agent_code/palette.py`，但样式应用分成两套：
+- 颜色真值已集中在 `agent_code/theme.py`，但样式应用分成两套：
   - Textual `Theme` + `styles/default.tcss` 变量；
   - 散落在 Python 里的 `f"bold {PALETTE.x}"` 内联样式串。
 - `OutputChunk.fragments` 把 Rich style 字符串直接存进 wire 数据，`format="rich"`
@@ -52,7 +52,7 @@
 | 内联样式散落 | `ui/banner.py:21-34`、`ui/render.py:16-35`、`ui/blocks.py:112-182`、`ui/events.py:150`、`ui/prompts.py:59-94`、`ui/completion.py:24` | 同一语义在多个模块重复构造样式串 |
 | 数据携带样式 | `output.py:87-94`（`fragments`）、`wire.py` 的 `Line.markup`、`slash.py:199-209`（`markup=True`） | wire 层认识 Rich 方言与具体颜色 |
 | 样式在扁平化时被固化 | `output.py:132-148`（`_style_to_inline_str`） | `Style` 被压成含 hex 的字符串，语义丢失 |
-| 主题两处表达 | `palette.py` + `ui/theme.py` | 颜色值来自同一处，但「角色→样式」没有单一归属 |
+| 主题两处表达 | `theme.py` + `ui/theme.py` | 颜色值来自同一处，但「角色→样式」没有单一归属 |
 | CSS 与 Content 双写标题色 | `ui/styles/default.tcss:201-212` 与 `ui/blocks.py:123-153` | `.tool.ok` 用 `$success`，`_style_tool_label` 又用 `PALETTE.success`，权威不明确 |
 
 结论：不是「颜色值分散」（已收在 palette），而是「**角色 → 样式**的映射分散」。
@@ -318,9 +318,8 @@ tcss 继续写 `$accent` / `$panel` 等，但这些变量由 `THEME.css_variable
 
 ### Phase 0 — 单一入口（不改数据，行为不变）
 
-- 新增 `agent_code/theme.py`：`Palette`（从 `palette.py` 迁入）、`StyleToken`、
-  `TOKENS`、`Theme`、`THEME`。
-- `agent_code/palette.py` 保留为兼容 re-export（测试/旧 import 不破）。
+- `agent_code/theme.py` 承载 `Palette`、`StyleToken`、`TOKENS`、`Theme`、`THEME`，
+  是唯一的调色板真值入口（`palette.py` 已删除）。
 - `ui/theme.py` 改为：从共享 `THEME` 生成 `AGENT_THEME`；`PALETTE` / `Palette`
   re-export 保持。
 - 把以下内联样式改为 `THEME.rich_style(role)`：
