@@ -13,9 +13,15 @@ from .textfit import clip_fragments, display_path, middle_truncate
 from .theme import PALETTE
 
 _BAO: tuple[str, ...] = (
-    "  .-^-.",
-    " /     \\",
-    " \\_____/",
+    "  ╭─^─╮ ",
+    " ╭┤• •├╮",
+    " ╰┴───┴╯",
+)
+
+_BAO_GRADIENT: tuple[str, ...] = (
+    f"bold {PALETTE.accent}",
+    f"bold {PALETTE.info}",
+    f"bold {PALETTE.accent_alt}",
 )
 
 _STYLE_ACCENT = f"bold {PALETTE.accent}"
@@ -26,6 +32,8 @@ _STYLE_VALUE = PALETTE.fg
 _STYLE_HINT_KEY = f"bold {PALETTE.warning}"
 _STYLE_HINT = PALETTE.muted
 _STYLE_NOISE = PALETTE.faint
+_SEP = " │ "
+_SEP_WIDTH = 3
 
 
 def _terminal_columns() -> int:
@@ -44,7 +52,7 @@ def build_banner(
     """Build the startup banner OutputChunk clipped to fit the current terminal width."""
     columns = _terminal_columns()
     logo_width = max(cell_len(line) for line in _BAO)
-    content_width = max(1, columns - 2 * gutter - logo_width - 2)
+    content_width = max(1, columns - 2 * gutter - logo_width - _SEP_WIDTH)
 
     path = middle_truncate(display_path(cwd), max(8, content_width))
     cut = max(path.rfind("/"), path.rfind("\\"))
@@ -55,8 +63,8 @@ def build_banner(
     )
     head: list[StyleAndText] = [
         (_STYLE_ACCENT, "agent-code"),
-        (_STYLE_NOISE, "  "),
-        (_STYLE_LABEL, f"v{__version__}"),
+        (_STYLE_NOISE, " "),
+        (_STYLE_NOISE, f"v{__version__}"),
         (_STYLE_NOISE, "  ·  "),
         (_STYLE_LABEL, provider),
         (_STYLE_NOISE, "/"),
@@ -83,9 +91,12 @@ def build_banner(
     fragments: list[StyleAndText] = []
     for index, row in enumerate(rows):
         if index < len(_BAO):
-            fragments.append((_STYLE_ACCENT, _BAO[index] + "  "))
+            style = _BAO_GRADIENT[index % len(_BAO_GRADIENT)]
+            fragments.append((style, _BAO[index]))
+            fragments.append((_STYLE_NOISE, _SEP))
         else:
-            fragments.append(("", " " * (logo_width + 2)))
+            fragments.append(("", " " * logo_width))
+            fragments.append((_STYLE_NOISE, _SEP))
         fragments.extend(clip_fragments(row, content_width))
         fragments.append(("", "\n"))
     fragments.append(("", "\n"))

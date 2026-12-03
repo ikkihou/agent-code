@@ -1728,3 +1728,190 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
         app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
+
+
+# ---- UI visual polish & detail formatting ----------------------------------
+
+
+def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
+    """Expanded tool calls format bash commands with '$ ' and dict args as key: value lines."""
+    import json
+
+    from agent_code.ui.blocks import _format_tool_detail
+    from agent_code.ui.theme import PALETTE
+
+    bash_detail = _format_tool_detail(
+        ToolCallItem(
+            name="bash",
+            args_preview='{"command": "pytest -q"}',
+            status="ok",
+            args_full=json.dumps({"command": "pytest -q", "timeout": 30}),
+            result="1 passed",
+        )
+    )
+    assert "$ pytest -q" in bash_detail.plain
+    assert "timeout: 30" in bash_detail.plain
+    assert "result:\n1 passed" in bash_detail.plain
+    styles = [str(span.style) for span in bash_detail.spans]
+    assert any(PALETTE.accent in s for s in styles)
+
+    read_detail = _format_tool_detail(
+        ToolCallItem(
+            name="read_file",
+            args_preview="",
+            status="error",
+            args_full=json.dumps({"path": "missing.py", "limit": 50}),
+            result="File not found",
+        )
+    )
+    assert "path: missing.py" in read_detail.plain
+    assert "limit: 50" in read_detail.plain
+    err_styles = [str(span.style) for span in read_detail.spans]
+    assert any(PALETTE.error in s for s in err_styles)
+
+
+def test_render_live_styles_spinner_segments_and_approval_headers() -> None:
+    """Spinner lines separate activity, elapsed time, and interrupt hint styles."""
+    from agent_code.ui.live import LiveArea
+    from agent_code.ui.render import render_live
+    from agent_code.ui.theme import PALETTE
+
+    live = LiveArea()
+    live.turn_active = True
+    live.turn_started_at = 10.0
+    live.active_tool = "read_file"
+    live.pending_preview = [
+        "⏸ diff src/app.py — waiting for approval",
+        "╭─ Plan ─╮",
+    ]
+    rendered = render_live(live, columns=80, now=14.0)
+    assert "read_file · 4s  esc to interrupt" in rendered.plain
+    span_styles = [str(span.style) for span in rendered.spans]
+    assert any(PALETTE.accent in s for s in span_styles)
+    assert any(PALETTE.muted in s for s in span_styles)
+    assert any(PALETTE.faint in s for s in span_styles)
+    assert any(PALETTE.warning in s for s in span_styles)
+    assert any(PALETTE.info in s for s in span_styles)
+
+
+def test_markdown_fragments_use_palette_panel_background_for_code() -> None:
+    """Inline and fenced code blocks use PALETTE.panel instead of harsh black or olive."""
+    from agent_code.output import markdown_fragments
+    from agent_code.ui.theme import PALETTE
+
+    frags = markdown_fragments("Use `foo()` or:\n\n```python\nx = 1\n```\n")
+    styles = [style for style, _ in frags if style]
+    assert any(PALETTE.panel in s for s in styles)
+    assert not any("#272822" in s for s in styles)
+
+
+def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
+    tmp_path: Path,
+) -> None:
+    """PromptInput updates its border_title and placeholder per mode; collapsibles use multi-tone spans."""
+    from textual.content import Content
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.query_one(PromptInput)
+            assert "default" in str(prompt.border_title)
+            assert "⏎ send" in str(prompt.border_subtitle)
+            assert "@file" in str(prompt.placeholder)
+
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            assert "accept edits" in str(prompt.border_title)
+
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            assert "plan mode" in str(prompt.border_title)
+            assert "Plan mode" in str(prompt.placeholder)
+
+            app._commit_item(ThinkingItem("deep thought", duration=0.45))
+            app._commit_item(
+                ToolCallItem(
+                    name="bash",
+                    args_preview='{"command": "ls"}',
+                    status="ok",
+                    args_full='{"command": "ls"}',
+                )
+            )
+            await pilot.pause()
+
+            step = app.query_one(StepBlock)
+            tb = app.query_one(ThinkingBlock)
+            tc = app.query_one(ToolCallBlock)
+            assert step._title.collapsed_symbol == "▸"
+            assert step._title.expanded_symbol == "▾"
+            assert isinstance(step._title.label, Content) and len(step._title.label.spans) >= 4
+            assert isinstance(tb._title.label, Content) and len(tb._title.label.spans) >= 3
+            assert isinstance(tc._title.label, Content) and len(tc._title.label.spans) >= 4
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())
+
+
+# ---- streaming render coalescing -------------------------------------------
+
+
+def test_should_coalesce_stream_render_keeps_short_paragraphs_live() -> None:
+    """Short paragraphs re-render on every delta; long ones only every growth step."""
+    from agent_code.ui.blocks import (
+        STREAM_COALESCE_GROWTH_CHARS,
+        STREAM_COALESCE_MIN_CHARS,
+        should_coalesce_stream_render,
+    )
+
+    assert should_coalesce_stream_render(0, 10) is False
+    assert should_coalesce_stream_render(0, STREAM_COALESCE_MIN_CHARS) is False
+    # Past the threshold a small tail is deferred ...
+    assert should_coalesce_stream_render(STREAM_COALESCE_MIN_CHARS, STREAM_COALESCE_MIN_CHARS + 10)
+    # ... but enough new text always triggers a render.
+    assert (
+        should_coalesce_stream_render(
+            STREAM_COALESCE_MIN_CHARS,
+            STREAM_COALESCE_MIN_CHARS + STREAM_COALESCE_GROWTH_CHARS,
+        )
+        is False
+    )
+
+
+def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path: Path) -> None:
+    """A long open paragraph skips intermediate re-renders, yet the committed block is complete."""
+    from agent_code.ui.blocks import STREAM_COALESCE_MIN_CHARS
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            log = app.query_one(BlockLog)
+
+            def feed(batch: list[WireEvent]) -> None:
+                app._event_queue.put(batch)
+                app._drain_events()
+
+            body = "word " * ((STREAM_COALESCE_MIN_CHARS // 5) + 100)
+            feed([TurnStarted(), TextDelta(body)])
+            await pilot.pause()
+            rendered = log._stream_rendered_chars
+            assert rendered >= len(body)
+
+            # A short tail is coalesced: the block is not re-laid-out for every delta.
+            feed([TextDelta("tail")])
+            await pilot.pause()
+            assert log._stream_rendered_chars == rendered
+            block = log.query_one(TextBlock)
+            assert "tail" not in str(block.content)
+
+            # Closing the paragraph commits the full text, tail included.
+            feed([TextDelta("\n\n")])
+            await pilot.pause()
+            assert log._streaming_text is None
+            committed = _log_text(app)
+            assert "tail" in committed
+            assert committed.count("word") == body.count("word")
+        app._job_queue.put("__EXIT__")
+
+    asyncio.run(run())

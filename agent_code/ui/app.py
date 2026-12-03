@@ -292,9 +292,9 @@ class AgentApp(App[None]):
         queued, steering = self._state.pending_prompts_snapshot()
         self._live.queued_prompts = queued
         self._live.steering_prompts = steering
-        self.query_one(LivePanel).update(
-            render_live(self._live, max(self.size.width, 1), time.monotonic())
-        )
+        live_panel = self.query_one(LivePanel)
+        width = live_panel.content_size.width or max(self.size.width - 4, 1)
+        live_panel.update(render_live(self._live, max(width, 1), time.monotonic()))
 
     def _sync_status(self) -> None:
         """Sync the PromptInput border class and StatusBar with ``RuntimeState``."""

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .context import DEFAULT_COMPACT_THRESHOLD, ratio_bar, resolve_window
+from .palette import PALETTE
 from .runtime import PERMISSION_MODES, RuntimeState
 
 
@@ -93,9 +94,15 @@ def dispatch_slash(line: str, ctx: SlashContext) -> SlashResult:
 def _cmd_help(_args: list[str], ctx: SlashContext) -> SlashResult:
     """Format the list of available slash commands."""
     registry = ctx.registry or default_slash_registry()
-    lines = ["[bold]Available commands:[/bold]"]
-    for command in registry.commands():
-        lines.append(f"  [bold]/{command.name}[/bold]  {command.description}")
+    commands = registry.commands()
+    pad = max((len(c.name) + 1 for c in commands), default=12)
+    lines = [f"[bold {PALETTE.accent}]Available commands:[/bold {PALETTE.accent}]"]
+    for command in commands:
+        name_col = f"/{command.name}".ljust(pad)
+        lines.append(
+            f"  [bold {PALETTE.accent}]{name_col}[/bold {PALETTE.accent}]  "
+            f"[{PALETTE.muted}]{command.description}[/{PALETTE.muted}]"
+        )
     return SlashResult(handled=True, message="\n".join(lines), markup=True)
 
 

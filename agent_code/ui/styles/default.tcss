@@ -8,28 +8,34 @@
 /* Inline mode gives the screen a "tall" (half-cell) border top and bottom. The top one
    paints as an empty line above the log, so remove both and let the log fill the
    terminal. */
+Screen {
+    background: $surface;
+}
+
 Screen:inline {
     border-top: none;
     border-bottom: none;
 }
 
-/* Every chrome widget shares the theme surface so the log, live panel, prompt and
-   status bar read as one continuous block instead of alternating black/gray. The
-   RichLog and TextArea already default to $surface; Static (live/status) defaults to
-   transparent, which would show the black terminal through it. */
+/* Every chrome widget shares the theme surface so the log, live panel, and hint bar
+   read as one continuous canvas, while the prompt card, completion menu, and footer
+   status bar sit on the elevated $panel surface. */
 #log {
     height: 1fr;
     border: none;
     padding: 0 0;
+    background: $surface;
 }
 
 #live {
     height: auto;
+    padding: 0 2;
     background: $surface;
 }
 
 #question {
     height: auto;
+    padding: 0 2;
     color: $accent;
     background: $surface;
 }
@@ -44,48 +50,89 @@ Screen:inline {
     height: auto;
     max-height: 16;
     display: none;
-    border: solid $line-strong;
-    background: $surface;
+    margin: 0 1;
+    padding: 0 1;
+    border: round $accent;
+    border-title-align: left;
+    border-title-color: $accent;
+    background: $panel;
+}
+
+#completion > .option-list--option-highlighted {
+    background: $selection;
+    color: $foreground;
+    text-style: bold;
 }
 
 #prompt {
     height: auto;
     min-height: 1;
-    border: solid $line-strong;
+    margin: 0 1;
+    padding: 0 1;
+    border: round $line-strong;
+    border-title-align: left;
+    border-subtitle-align: right;
+    border-subtitle-color: $faint;
+    background: $panel;
+}
+
+#prompt .text-area--placeholder {
+    color: $faint;
+    text-style: italic;
 }
 
 /* The prompt border follows the permission mode, like Pi's editor border. */
 #prompt.mode-default {
-    border: solid $line-strong;
+    border: round $line-strong;
+    border-title-color: $accent;
 }
 
-#prompt.mode-edits {
-    border: solid $success;
+#prompt.mode-default:focus {
+    border: round $accent;
+    border-title-color: $accent;
 }
 
-#prompt.mode-plan {
-    border: solid $warning;
+#prompt.mode-edits,
+#prompt.mode-edits:focus {
+    border: round $success;
+    border-title-color: $success;
 }
 
-#prompt.mode-full {
-    border: solid $error;
+#prompt.mode-plan,
+#prompt.mode-plan:focus {
+    border: round $warning;
+    border-title-color: $warning;
+}
+
+#prompt.mode-full,
+#prompt.mode-full:focus {
+    border: round $error;
+    border-title-color: $error;
 }
 
 #status {
     height: 1;
     padding: 0 1;
-    background: $surface;
+    background: $panel;
 }
 
 /* The theme's scrollbar track is pure black, which cuts a dark stripe down the log and
    the prompt. Match the track to the surface and tint the thumb to the border color so
    the scrollbar reads as part of the same block. */
-#log,
-#completion,
-#prompt {
+#log {
     scrollbar-background: $surface;
     scrollbar-background-hover: $surface;
     scrollbar-background-active: $surface;
+    scrollbar-color: $line-strong;
+    scrollbar-color-hover: $muted;
+    scrollbar-color-active: $accent;
+}
+
+#completion,
+#prompt {
+    scrollbar-background: $panel;
+    scrollbar-background-hover: $panel;
+    scrollbar-background-active: $panel;
     scrollbar-color: $line-strong;
     scrollbar-color-hover: $muted;
     scrollbar-color-active: $accent;
@@ -126,7 +173,16 @@ Screen:inline {
 }
 
 .step > Contents {
-    padding: 0 0 0 2;
+    padding: 0 0 0 1;
+    margin: 0 0 0 1;
+    border-left: solid $line;
+}
+
+.thinking > Contents,
+.tool > Contents {
+    padding: 0 0 0 1;
+    margin: 0 0 0 1;
+    border-left: solid $line-strong;
 }
 
 .step CollapsibleTitle,
@@ -136,17 +192,12 @@ Screen:inline {
     background: transparent;
 }
 
-.step > CollapsibleTitle {
+.step > CollapsibleTitle,
+.thinking > CollapsibleTitle,
+.tool > CollapsibleTitle {
     color: $muted;
 }
 
-.thinking > CollapsibleTitle {
-    color: $muted;
-    text-style: italic;
-}
-
-/* Tool-call outcome is readable without expanding: green success, red error,
-   amber declined/skipped. */
 .tool.ok > CollapsibleTitle {
     color: $success;
 }

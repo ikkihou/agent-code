@@ -7,6 +7,7 @@ import json
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
+from textual.content import Content
 from textual.events import Resize
 from textual.selection import Selection
 from textual.widget import Widget
@@ -20,6 +21,21 @@ from .theme import PALETTE
 from .transcript import format_step_title
 
 BLOCK_GUTTER = 2
+
+# Streaming Markdown re-renders the whole open paragraph on every delta, which is O(n^2)
+# over a long answer. Short paragraphs stay perfectly live; once the open paragraph grows
+# past STREAM_COALESCE_MIN_CHARS the tail is only re-laid-out every
+# STREAM_COALESCE_GROWTH_CHARS characters. Coalescing is lossless: every call receives the
+# cumulative text, and the finalizing chunk render always wins.
+STREAM_COALESCE_MIN_CHARS = 2000
+STREAM_COALESCE_GROWTH_CHARS = 512
+
+
+def should_coalesce_stream_render(rendered_chars: int, pending_chars: int) -> bool:
+    """Return True when a streaming re-render of ``pending_chars`` may be skipped."""
+    if pending_chars <= STREAM_COALESCE_MIN_CHARS:
+        return False
+    return pending_chars - rendered_chars < STREAM_COALESCE_GROWTH_CHARS
 
 
 def _format_thinking_title(duration: float) -> str:
@@ -93,20 +109,135 @@ class TextBlock(_SelectableStatic):
             self.update(chunk_to_text(self._chunk, width=width))
 
 
+def _style_thinking_label(duration: float) -> Content:
+    """Build a multi-toned Content label for a ThinkingBlock."""
+    text = Text()
+    text.append("✻", style=f"bold {PALETTE.accent_alt}")
+    text.append(" Thought", style=f"italic {PALETTE.muted}")
+    if duration > 0:
+        dur_str = f"{max(1, round(duration * 1000))}ms" if duration < 1 else f"{duration:.1f}s"
+        text.append(f" for {dur_str}", style=f"italic {PALETTE.faint}")
+    return Content.from_rich_text(text)
+
+
+def _style_tool_label(title: str, status: str) -> Content:
+    """Build a multi-toned Content label for a ToolCallBlock."""
+    mark_colors = {
+        "ok": f"bold {PALETTE.success}",
+        "error": f"bold {PALETTE.error}",
+        "declined": f"bold {PALETTE.warning}",
+        "skipped": f"bold {PALETTE.warning}",
+    }
+    mark_style = mark_colors.get(status, f"bold {PALETTE.success}")
+    text = Text()
+    mark, _, rest = title.partition(" ")
+    text.append(mark, style=mark_style)
+    if not rest:
+        return Content.from_rich_text(text)
+    text.append(" ")
+    suffix = ""
+    for token in (" (declined)", " (skipped)"):
+        if rest.endswith(token):
+            suffix = token
+            rest = rest[: -len(token)]
+            break
+    if " · " in rest:
+        name, summary = rest.split(" · ", 1)
+        text.append(name, style=f"bold {PALETTE.fg}")
+        text.append(" · ", style=PALETTE.faint)
+        text.append(summary, style=PALETTE.info)
+    else:
+        text.append(rest, style=f"bold {PALETTE.fg}")
+    if suffix:
+        text.append(suffix, style=f"italic {PALETTE.warning}")
+    return Content.from_rich_text(text)
+
+
+def _style_step_label(
+    thinking_count: int,
+    tool_count: int,
+    *,
+    has_error: bool = False,
+    has_warn: bool = False,
+) -> Content:
+    """Build a multi-toned Content label for a StepBlock."""
+    text = Text()
+    text.append("✻ ", style=f"bold {PALETTE.accent_alt}")
+    if thinking_count <= 0 and tool_count <= 0:
+        text.append("0 steps", style=PALETTE.muted)
+        return Content.from_rich_text(text)
+    if thinking_count > 0:
+        text.append(f"{thinking_count} thinking", style=f"italic {PALETTE.muted}")
+        if tool_count > 0:
+            text.append(", ", style=PALETTE.faint)
+    if tool_count > 0:
+        noun = "tool" if tool_count == 1 else "tools"
+        if has_error:
+            tool_style = f"bold {PALETTE.error}"
+        elif has_warn:
+            tool_style = f"bold {PALETTE.warning}"
+        else:
+            tool_style = f"bold {PALETTE.accent}"
+        text.append(f"{tool_count} {noun}", style=tool_style)
+    return Content.from_rich_text(text)
+
+
+def _apply_styled_label(block: Collapsible, styled: Content) -> None:
+    """Assign a styled ``Content`` to ``block._title.label``, bypassing plain-text equality."""
+    block._title.label = Content("")
+    block._title.label = styled
+
+
 class ThinkingBlock(Collapsible):
     """Collapsible block displaying a single extended-thinking segment."""
 
     def __init__(self, item: ThinkingItem) -> None:
+        title = _format_thinking_title(item.duration)
+        self._styled_label = _style_thinking_label(item.duration)
         super().__init__(
-            _SelectableStatic(Text(item.text), markup=False),
-            title=_format_thinking_title(item.duration),
+            _SelectableStatic(
+                Text(item.text.rstrip("\n"), style=f"italic {PALETTE.muted}"),
+                markup=False,
+            ),
+            title=title,
             collapsed=True,
+            collapsed_symbol="▸",
+            expanded_symbol="▾",
             classes="thinking -collapsed",
         )
+        _apply_styled_label(self, self._styled_label)
+
+    def _watch_title(self, title: str) -> None:
+        """Keep the multi-toned Content label synced when ``title`` changes."""
+        styled = getattr(self, "_styled_label", None)
+        if styled is not None:
+            _apply_styled_label(self, styled)
+        else:
+            self._title.label = title
+
+
+def _append_dict_args(detail: Text, parsed: dict[object, object]) -> None:
+    """Append syntax-highlighted ``key: value`` lines for a tool argument dictionary."""
+    for index, (raw_key, value) in enumerate(parsed.items()):
+        if index:
+            detail.append("\n")
+        detail.append(f"{raw_key}", style=f"bold {PALETTE.info}")
+        detail.append(": ", style=PALETTE.faint)
+        if isinstance(value, str):
+            if "\n" in value:
+                detail.append("\n")
+                for line_idx, line in enumerate(value.splitlines()):
+                    if line_idx:
+                        detail.append("\n")
+                    detail.append(f"  {line}", style=PALETTE.fg)
+            else:
+                detail.append(value, style=PALETTE.fg)
+        else:
+            detail.append(json.dumps(value, ensure_ascii=False), style=PALETTE.accent_alt)
 
 
 def _format_tool_detail(item: ToolCallItem) -> Text:
-    """Format expanded tool-call detail (pretty-printed JSON args or unified diff plus result)."""
+    """Format expanded tool-call detail (pretty-printed args or unified diff plus result)."""
     detail = Text()
     raw_args = item.args_full or item.args_preview
     parsed: object = None
@@ -124,22 +255,32 @@ def _format_tool_detail(item: ToolCallItem) -> Text:
     ):
         path = str(parsed.get("file_path") or "file")
         diff_text = render_diff(parsed["old_string"], parsed["new_string"], path, markup=False)
-        detail.append("diff:\n", style=PALETTE.muted)
+        detail.append("diff ", style=PALETTE.muted)
+        detail.append(f"{path}\n", style=f"bold {PALETTE.accent}")
         for line in diff_text.splitlines():
             detail.append(line + "\n", style=diff_line_style(line))
+    elif (
+        item.name == "bash" and isinstance(parsed, dict) and isinstance(parsed.get("command"), str)
+    ):
+        detail.append("$ ", style=f"bold {PALETTE.accent}")
+        detail.append(str(parsed["command"]), style=f"bold {PALETTE.fg}")
+        extras = {k: v for k, v in parsed.items() if k != "command"}
+        if extras:
+            detail.append("\n")
+            _append_dict_args(detail, extras)
+    elif isinstance(parsed, dict) and parsed:
+        _append_dict_args(detail, parsed)
     else:
         detail.append("args: ", style=PALETTE.muted)
-        if isinstance(parsed, dict) and parsed:
-            detail.append(json.dumps(parsed, indent=2, ensure_ascii=False))
-        else:
-            detail.append(raw_args or "(none)")
+        detail.append(raw_args or "(none)", style=PALETTE.faint)
 
     if item.result:
         if len(detail) and not detail.plain.endswith("\n"):
             detail.append("\n")
-        detail.append("\nresult:\n", style=PALETTE.muted)
-        result_style = PALETTE.error if item.status == "error" else ""
-        detail.append(item.result, style=result_style)
+        label_style = f"bold {PALETTE.error}" if item.status == "error" else f"bold {PALETTE.muted}"
+        detail.append("\nresult:\n", style=label_style)
+        result_style = PALETTE.error if item.status == "error" else PALETTE.fg
+        detail.append(item.result.rstrip("\n"), style=result_style)
     return detail
 
 
@@ -147,12 +288,25 @@ class ToolCallBlock(Collapsible):
     """Collapsible block displaying a single finished tool call."""
 
     def __init__(self, item: ToolCallItem) -> None:
+        title = format_tool_call(item.name, item.args_preview, item.status, item.args_full)
+        self._styled_label = _style_tool_label(title, item.status)
         super().__init__(
             _SelectableStatic(_format_tool_detail(item), markup=False),
-            title=format_tool_call(item.name, item.args_preview, item.status, item.args_full),
+            title=title,
             collapsed=True,
+            collapsed_symbol="▸",
+            expanded_symbol="▾",
             classes=f"tool {item.status} -collapsed",
         )
+        _apply_styled_label(self, self._styled_label)
+
+    def _watch_title(self, title: str) -> None:
+        """Keep the multi-toned Content label synced when ``title`` changes."""
+        styled = getattr(self, "_styled_label", None)
+        if styled is not None:
+            _apply_styled_label(self, styled)
+        else:
+            self._title.label = title
 
 
 class StepBlock(Collapsible):
@@ -161,15 +315,29 @@ class StepBlock(Collapsible):
     def __init__(self, first: ThinkingItem | ToolCallItem | None = None) -> None:
         self.thinking_count = 0
         self.tool_count = 0
+        self._has_error = False
+        self._has_warn = False
         self.step_widgets: list[ThinkingBlock | ToolCallBlock] = []
         self._contents_container: Collapsible.Contents | None = None
+        self._styled_label = _style_step_label(0, 0)
         super().__init__(
             title=format_step_title(0, 0),
             collapsed=True,
+            collapsed_symbol="▸",
+            expanded_symbol="▾",
             classes="step -collapsed",
         )
+        _apply_styled_label(self, self._styled_label)
         if first is not None:
             self.append_step_item(first)
+
+    def _watch_title(self, title: str) -> None:
+        """Keep the multi-toned Content label synced when ``title`` changes."""
+        styled = getattr(self, "_styled_label", None)
+        if styled is not None:
+            _apply_styled_label(self, styled)
+        else:
+            self._title.label = title
 
     def compose(self) -> ComposeResult:
         """Yield the collapsible title and contents container."""
@@ -187,10 +355,20 @@ class StepBlock(Collapsible):
         else:
             widget = ToolCallBlock(item)
             self.tool_count += 1
+            if item.status == "error":
+                self._has_error = True
+            elif item.status in ("declined", "skipped"):
+                self._has_warn = True
         self.step_widgets.append(widget)
         title = format_step_title(self.thinking_count, self.tool_count)
+        self._styled_label = _style_step_label(
+            self.thinking_count,
+            self.tool_count,
+            has_error=self._has_error,
+            has_warn=self._has_warn,
+        )
         self.title = title
-        self._title.label = title
+        _apply_styled_label(self, self._styled_label)
         if self._contents_container is not None and self._contents_container.is_attached:
             if self._contents_container._pending_children:
                 self._contents_container.compose_add_child(widget)
@@ -213,6 +391,7 @@ class BlockLog(VerticalScroll):
         self._prev_was_text = False
         self._current_step: StepBlock | None = None
         self._streaming_text: TextBlock | None = None
+        self._stream_rendered_chars = 0
         self._auto_scroll = True
         self._last_width = 0
 
@@ -231,6 +410,7 @@ class BlockLog(VerticalScroll):
         """Remove all mounted conversation blocks and reset scrollback state."""
         self._current_step = None
         self._streaming_text = None
+        self._stream_rendered_chars = 0
         self._prev_was_text = False
         self._block_count = 0
         self._auto_scroll = True
@@ -245,6 +425,7 @@ class BlockLog(VerticalScroll):
             return
         target = self._streaming_text
         self._streaming_text = None
+        self._stream_rendered_chars = 0
         setattr(target, "_removed_block", True)
         remaining = self._active_children()
         self._prev_was_text = bool(remaining and isinstance(remaining[-1], TextBlock))
@@ -260,13 +441,17 @@ class BlockLog(VerticalScroll):
         chunk = OutputChunk(text, format="markdown")
         width = self.content_width()
         if self._streaming_text is not None:
+            if should_coalesce_stream_render(self._stream_rendered_chars, len(text)):
+                return
             self._streaming_text.set_chunk(chunk, width)
+            self._stream_rendered_chars = len(text)
             self.call_after_refresh(self._scroll_to_end_if_pinned)
             return
         self._current_step = None
         gap = self._block_count > 0 and not self._prev_was_text and not chunk.text.startswith("\n")
         block = TextBlock(chunk, width)
         self._streaming_text = block
+        self._stream_rendered_chars = len(text)
         self._mount_block(block, gap=gap)
         self._prev_was_text = True
 

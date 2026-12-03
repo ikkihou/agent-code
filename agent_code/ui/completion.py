@@ -121,6 +121,11 @@ class CompletionController:
                 for i, s in enumerate(suggestions)
             ]
         )
+        self._menu.border_title = (
+            "⌘ slash commands · ⇥/⏎ accept · esc close"
+            if line.startswith("/")
+            else "⌕ file mentions · ⇥/⏎ accept · esc close"
+        )
         self._menu.highlighted = 0
         self._menu.display = True
 

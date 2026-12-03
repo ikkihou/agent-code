@@ -58,8 +58,14 @@ def build_prompt_options(request: PromptRequest) -> tuple[list[tuple[str, str]],
 
 def format_prompt_option(hotkey: str, description: str) -> Text:
     """Format an interactive confirm/choice option with a highlighted shortcut key."""
+    if hotkey in ("y", "Y"):
+        key_style = f"bold {PALETTE.success}"
+    elif hotkey in ("n", "N", "0"):
+        key_style = f"bold {PALETTE.warning}"
+    else:
+        key_style = f"bold {PALETTE.accent}"
     label = Text()
-    label.append(f" {hotkey} ", style=f"bold {PALETTE.warning}")
+    label.append(f" {hotkey} ", style=key_style)
     label.append(f" {description}", style=PALETTE.fg)
     return label
 
@@ -70,7 +76,22 @@ def format_prompt_answer(request: PromptRequest, answer: str) -> OutputChunk:
         question = str(request.get("question") or "Choose")
     else:
         question = str(request.get("message") or "Confirm")
-    return OutputChunk(f"? {question} → {answer}\n")
+    lower = answer.lower()
+    if lower.startswith("yes"):
+        ans_style = f"bold {PALETTE.success}"
+    elif lower in ("no", "skip"):
+        ans_style = f"bold {PALETTE.warning}"
+    else:
+        ans_style = f"bold {PALETTE.accent}"
+    text = f"? {question} → {answer}\n"
+    fragments = (
+        (f"bold {PALETTE.accent}", "? "),
+        (PALETTE.muted, question),
+        (PALETTE.faint, " → "),
+        (ans_style, answer),
+        ("", "\n"),
+    )
+    return OutputChunk(text, fragments=fragments)
 
 
 @dataclass
@@ -133,6 +154,11 @@ class ApprovalController:
             ]
         )
         self._menu.highlighted = default_idx
+        self._menu.border_title = (
+            "◈ choose option · ↑↓/⏎ select · esc cancel"
+            if request.get("type") == "choice"
+            else "⛨ approval required · y/n/a or ↑↓/⏎"
+        )
         self._menu.display = True
         self._question_line.update(
             Text(format_prompt_question(request), style=f"bold {PALETTE.accent}")
