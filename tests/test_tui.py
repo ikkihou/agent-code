@@ -59,6 +59,9 @@ def test_chunk_to_text_pads_full_width_prompt() -> None:
     body = next(line for line in lines if "❯ hello" in line)
     line = " ❯ hello"
     assert body == line + " " * (40 - len(line))
+    # Blank echo rows above and below pad to the full width too, giving the prompt height.
+    assert text.plain.startswith(" " * 40 + "\n")
+    assert text.plain.endswith(" " * 40 + "\n")
 
 
 def test_chunk_to_text_plain_passthrough() -> None:

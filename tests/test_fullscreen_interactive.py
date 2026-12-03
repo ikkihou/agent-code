@@ -605,7 +605,7 @@ def test_event_to_chunks_renders_wire_events() -> None:
     assert chunks[0].text == "hello\n"
 
     echo = event_to_chunks(PromptEcho("hi there"))
-    assert echo[0].text == " ❯ hi there\n"  # render_user_prompt's dark-grey block
+    assert echo[0].text == " \n ❯ hi there\n \n"  # render_user_prompt's dark-grey block
 
     done = event_to_chunks(ToolCallCompleted(call_id="1", name="read_file"))
     assert done[0].text == "✓ read_file\n"
@@ -651,16 +651,19 @@ def test_render_user_prompt_formats_prompt_blocks() -> None:
     chunk = render_user_prompt("hello")
     assert chunk.format == "plain"
     assert chunk.full_width is True
-    assert chunk.text == " ❯ hello\n"
-    assert render_user_prompt("first\nsecond").text == " ❯ first\n   second\n"
+    assert chunk.text == " \n ❯ hello\n \n"
+    assert render_user_prompt("first\nsecond").text == " \n ❯ first\n   second\n \n"
     empty = render_user_prompt("")
     assert empty.format == "plain"
     assert empty.text == ""
-    assert chunk.spans[0] == Span(" ❯ ", "prompt.echo.mark")
-    assert chunk.spans[1] == Span("hello", "prompt.echo")
+    # Blank pad rows above and below carry the echo background so the prompt reads as a card.
+    assert chunk.spans[0] == Span(" ", "prompt.echo")
+    assert Span(" ❯ ", "prompt.echo.mark") in chunk.spans
+    assert Span("hello", "prompt.echo") in chunk.spans
     fragments = chunk_fragments(chunk)
     assert (f"bold {PALETTE.accent} on {PALETTE.echo}", " ❯ ") in fragments
     assert (f"{PALETTE.fg} on {PALETTE.echo}", "hello") in fragments
+    assert chunk.spans[-2] == Span(" ", "prompt.echo")
     assert chunk.spans[-1] == Span("\n")
 
 

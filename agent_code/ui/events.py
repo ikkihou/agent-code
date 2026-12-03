@@ -164,24 +164,36 @@ def event_to_chunks(event: WireEvent) -> list[OutputChunk]:
 
 
 def render_user_prompt(text: str) -> OutputChunk:
-    """Format a user prompt as a full-width highlighted OutputChunk."""
+    """Format a user prompt as a full-width highlighted OutputChunk.
+
+    A blank echo-styled row pads the block above and below so the prompt reads as a
+    distinct card against agent output, which never carries a background.
+    """
     normalized = text.rstrip()
     if not normalized.strip():
         return OutputChunk("")
     lines = normalized.splitlines()
-    body_parts: list[str] = []
-    spans: list[Span] = []
+
+    # (plain text, spans covering that text) per visual row, including the two pad rows.
+    rows: list[tuple[str, tuple[Span, ...]]] = [(" ", (Span(" ", "prompt.echo"),))]
     for index, line in enumerate(lines):
         if index == 0:
-            marker = " ❯ "
-            body_parts.append(marker + line)
-            spans.append(Span(marker, "prompt.echo.mark"))
-            spans.append(Span(line, "prompt.echo"))
+            rows.append(
+                (
+                    f" ❯ {line}",
+                    (Span(" ❯ ", "prompt.echo.mark"), Span(line, "prompt.echo")),
+                )
+            )
         else:
-            continuation = "   "
-            body_parts.append(continuation + line)
-            spans.append(Span(continuation + line, "prompt.echo"))
-        if index < len(lines) - 1:
+            continuation = f"   {line}"
+            rows.append((continuation, (Span(continuation, "prompt.echo"),)))
+    rows.append((" ", (Span(" ", "prompt.echo"),)))
+
+    spans: list[Span] = []
+    for index, (_, row_spans) in enumerate(rows):
+        if index:
             spans.append(Span("\n"))
+        spans.extend(row_spans)
     spans.append(Span("\n"))
-    return OutputChunk("\n".join(body_parts) + "\n", spans=tuple(spans), full_width=True)
+    body = "\n".join(row for row, _ in rows) + "\n"
+    return OutputChunk(body, spans=tuple(spans), full_width=True)
