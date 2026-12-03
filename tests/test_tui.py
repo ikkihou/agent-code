@@ -38,7 +38,7 @@ from agent_code.ui.transcript import (
     TranscriptSink,
     format_step_title,
 )
-from agent_code.ui.widgets import HintBar, PromptInput
+from agent_code.ui.widgets import PromptInput
 from agent_code.wire import (
     TextDelta,
     ToolCallCompleted,
@@ -639,13 +639,6 @@ def test_footer_aligns_the_model_on_the_right() -> None:
     plain = render_status(state, cwd=Path("/tmp/project"), width=80).plain
     assert plain.endswith("anthropic/mock")
     assert len(plain) == 80
-
-
-def test_hint_bar_lists_the_pi_style_bindings() -> None:
-    plain = HintBar._render_hints().plain
-    assert "esc interrupt" in plain
-    assert "/ commands" in plain
-    assert "shift+tab mode" in plain
 
 
 def test_thinking_block_is_borderless_and_transparent(tmp_path: Path) -> None:
@@ -1838,7 +1831,7 @@ def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
             await pilot.pause()
             prompt = app.query_one(PromptInput)
             assert "default" in str(prompt.border_title)
-            assert "⏎ send" in str(prompt.border_subtitle)
+            assert "󰌑 send" in str(prompt.border_subtitle)
             assert "@file" in str(prompt.placeholder)
 
             await pilot.press("shift+tab")
@@ -1864,8 +1857,8 @@ def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
             step = app.query_one(StepBlock)
             tb = app.query_one(ThinkingBlock)
             tc = app.query_one(ToolCallBlock)
-            assert step._title.collapsed_symbol == "▸"
-            assert step._title.expanded_symbol == "▾"
+            assert step._title.collapsed_symbol == "󰅂"
+            assert step._title.expanded_symbol == "󰅀"
             assert isinstance(step._title.label, Content) and len(step._title.label.spans) >= 4
             assert isinstance(tb._title.label, Content) and len(tb._title.label.spans) >= 3
             assert isinstance(tc._title.label, Content) and len(tc._title.label.spans) >= 4

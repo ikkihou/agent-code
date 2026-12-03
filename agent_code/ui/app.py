@@ -32,7 +32,7 @@ from .prompts import ApprovalController
 from .render import render_live
 from .theme import AGENT_THEME
 from .transcript import TranscriptSink
-from .widgets import HintBar, LivePanel, PromptInput, QuestionLine, StatusBar
+from .widgets import LivePanel, PromptInput, QuestionLine, StatusBar
 
 
 class AgentApp(App[None]):
@@ -129,7 +129,6 @@ class AgentApp(App[None]):
             yield QuestionLine(id="question")
             yield OptionList(id="completion")
             yield PromptInput(id="prompt")
-            yield HintBar(id="hints")
             yield StatusBar(self._state, self._cwd, id="status")
 
     def on_mount(self) -> None:

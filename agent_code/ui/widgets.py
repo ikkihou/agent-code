@@ -1,4 +1,4 @@
-"""Textual widgets for the REPL: PromptInput, LivePanel, QuestionLine, StatusBar, HintBar."""
+"""Textual widgets for the REPL: PromptInput, LivePanel, QuestionLine, and StatusBar."""
 
 from __future__ import annotations
 
@@ -26,10 +26,10 @@ _MODE_CLASSES: dict[str, str] = {
 }
 
 _MODE_TITLES: dict[str, str] = {
-    "default": "❯ prompt · default",
-    "acceptEdits": "✦ prompt · accept edits",
-    "plan": "◈ prompt · plan mode",
-    "fullAccess": "⚡ prompt · full access",
+    "default": " prompt · default",
+    "acceptEdits": " prompt · accept edits",
+    "plan": " prompt · plan mode",
+    "fullAccess": " prompt · full access",
 }
 
 _MODE_PLACEHOLDERS: dict[str, str] = {
@@ -39,7 +39,7 @@ _MODE_PLACEHOLDERS: dict[str, str] = {
     "fullAccess": "Full access (auto-approving tools) · @file to mention · / for commands",
 }
 
-_PROMPT_SUBTITLE = "⏎ send · ⌥⏎ newline · ↑↓ history"
+_PROMPT_SUBTITLE = "󰌑 send · 󰌑 newline · ↑↓ history"
 
 
 class PromptInput(TextArea):
@@ -288,45 +288,3 @@ class StatusBar(Static):
 
     def on_resize(self, _event: Resize) -> None:
         self.refresh_status()
-
-
-class HintBar(Static):
-    """Single-line keybind hint bar below the prompt input."""
-
-    HINTS: tuple[tuple[str, str], ...] = (
-        ("esc", "interrupt"),
-        ("ctrl+j", "steer"),
-        ("ctrl+c", "quit"),
-        ("ctrl+o", "expand"),
-        ("/", "commands"),
-        ("@", "files"),
-        ("shift+tab", "mode"),
-    )
-
-    def __init__(
-        self,
-        *,
-        name: str | None = None,
-        id: str | None = None,
-        classes: str | None = None,
-        disabled: bool = False,
-    ) -> None:
-        super().__init__(
-            self._render_hints(),
-            markup=False,
-            name=name,
-            id=id,
-            classes=classes,
-            disabled=disabled,
-        )
-
-    @classmethod
-    def _render_hints(cls) -> Text:
-        """Format ``HINTS`` into a styled Rich ``Text`` line."""
-        text = Text()
-        for index, (key, description) in enumerate(cls.HINTS):
-            if index:
-                text.append(" · ", style=style("hint.sep"))
-            text.append(key, style=style("hint.key"))
-            text.append(f" {description}", style=style("hint.desc"))
-        return text

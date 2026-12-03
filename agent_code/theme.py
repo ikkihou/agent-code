@@ -217,10 +217,6 @@ TOKENS: dict[str, StyleToken] = {
     # Completion menu
     "completion.insert": StyleToken(fg="accent", bold=True),
     "completion.meta": StyleToken(fg="muted"),
-    # Hint bar
-    "hint.key": StyleToken(fg="muted", bold=True),
-    "hint.desc": StyleToken(fg="faint"),
-    "hint.sep": StyleToken(fg="faint"),
     # Markdown themes
     "md.h1": StyleToken(fg="accent", bold=True),
     "md.h2": StyleToken(fg="accent", bold=True),

@@ -196,8 +196,8 @@ class ThinkingBlock(Collapsible):
             ),
             title=title,
             collapsed=True,
-            collapsed_symbol="▸",
-            expanded_symbol="▾",
+            collapsed_symbol="󰅂",
+            expanded_symbol="󰅀",
             classes="thinking -collapsed",
         )
         _apply_styled_label(self, self._styled_label)
@@ -291,8 +291,8 @@ class ToolCallBlock(Collapsible):
             _SelectableStatic(_format_tool_detail(item), markup=False),
             title=title,
             collapsed=True,
-            collapsed_symbol="▸",
-            expanded_symbol="▾",
+            collapsed_symbol="󰅂",
+            expanded_symbol="󰅀",
             classes=f"tool {item.status} -collapsed",
         )
         _apply_styled_label(self, self._styled_label)
@@ -320,8 +320,8 @@ class StepBlock(Collapsible):
         super().__init__(
             title=format_step_title(0, 0),
             collapsed=True,
-            collapsed_symbol="▸",
-            expanded_symbol="▾",
+            collapsed_symbol="󰅂",
+            expanded_symbol="󰅀",
             classes="step -collapsed",
         )
         _apply_styled_label(self, self._styled_label)

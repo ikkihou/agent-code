@@ -17,7 +17,7 @@ Screen:inline {
     border-bottom: none;
 }
 
-/* Every chrome widget shares the theme surface so the log, live panel, and hint bar
+/* Every chrome widget shares the theme surface so the log, live panel, and question line
    read as one continuous canvas, while the prompt card, completion menu, and footer
    status bar sit on the elevated $panel surface. */
 #log {
@@ -37,12 +37,6 @@ Screen:inline {
     height: auto;
     padding: 0 2;
     color: $accent;
-    background: $surface;
-}
-
-#hints {
-    height: 1;
-    padding: 0 1;
     background: $surface;
 }
 
