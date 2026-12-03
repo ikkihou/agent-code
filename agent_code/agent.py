@@ -103,10 +103,10 @@ def _init_turn_messages(prompt: str, session: Session | None) -> list[dict[str, 
     return messages
 
 
-def _emit_line(text: str, wire: Wire, trace: list[str], *, markup: bool = False) -> None:
+def _emit_line(text: str, wire: Wire, trace: list[str]) -> None:
     """Record ``text`` in ``trace`` and send a ``Line`` notification over ``wire``."""
     trace.append(text)
-    wire.send(Line(text, markup=markup))
+    wire.send(Line(text))
 
 
 def _interrupted_result(
@@ -136,7 +136,7 @@ def _maybe_compact_history(
         max(1, budget.target_tokens() // 2),
     )
     if compacted is None:
-        _emit_line("context compaction skipped: no safe boundary", wire, trace, markup=True)
+        _emit_line("context compaction skipped: no safe boundary", wire, trace)
         return messages
 
     summarized = len(messages) - len(compacted) + 1

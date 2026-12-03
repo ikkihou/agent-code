@@ -14,7 +14,7 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
-from .output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
+from .output import OutputChunk, Span, ThinkingItem, ToolCallItem, TranscriptItem
 
 PREFERENCES_KIND = "session_preferences"
 _PREVIEW_MAX_CHARS = 60
@@ -59,14 +59,14 @@ def _parse_transcript_item(data: dict[str, Any]) -> TranscriptItem:
             args_full=str(data.get("args_full", "")),
             result=str(data.get("result", "")),
         )
-    fragments = data.get("fragments")
+    raw_spans = data.get("spans")
     return OutputChunk(
         str(data.get("text", "")),
         format=data.get("format", "plain"),
-        fragments=(
-            tuple((str(style), str(text)) for style, text in fragments) if fragments else ()
-        ),
         full_width=bool(data.get("full_width", False)),
+        spans=(
+            tuple(Span(str(text), str(role)) for role, text in raw_spans) if raw_spans else ()
+        ),
     )
 
 
@@ -92,8 +92,8 @@ def _serialize_transcript_item(item: TranscriptItem) -> dict[str, Any] | None:
     if not item.text:
         return None
     record: dict[str, Any] = {"kind": "text", "text": item.text, "format": item.format}
-    if item.fragments:
-        record["fragments"] = [[style, text] for style, text in item.fragments]
+    if item.spans:
+        record["spans"] = [[span.role, span.text] for span in item.spans]
     if item.full_width:
         record["full_width"] = True
     return record
@@ -193,7 +193,7 @@ def format_sessions_table(cwd: Path) -> str:
     """Format all sessions under ``cwd`` as a plain-text table (or a dim notice if empty)."""
     summaries = _session_summaries(cwd)
     if not summaries:
-        return "[dim]No sessions found.[/dim]"
+        return "No sessions found."
 
     table = Table(title="Sessions")
     table.add_column("session_id")

@@ -3,18 +3,17 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from agent_code.output import OutputChunk, ThinkingItem, ToolCallItem
+from agent_code.output import OutputChunk, Span, ThinkingItem, ToolCallItem
 from agent_code.session import Session
 
 
 def test_transcript_roundtrip(tmp_path: Path) -> None:
     session = Session.create(tmp_path)
     session.append_transcript(OutputChunk("first line\n"))
-    session.append_transcript(OutputChunk("[bold]> hi[/bold]\n\n", format="rich"))
-    # Prompt echoes carry style fragments; resume replay must get them back intact.
+    # Prompt echoes carry semantic spans; resume replay must get them back intact.
     styled = OutputChunk(
         "\n\n> styled\n",
-        fragments=(("bold white on #444444", "> styled"),),
+        spans=(Span("> styled", "prompt.echo"),),
         full_width=True,
     )
     session.append_transcript(styled)
@@ -23,7 +22,6 @@ def test_transcript_roundtrip(tmp_path: Path) -> None:
 
     assert chunks == [
         OutputChunk("first line\n"),
-        OutputChunk("[bold]> hi[/bold]\n\n", format="rich"),
         styled,
     ]
 

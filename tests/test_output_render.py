@@ -6,16 +6,21 @@ import re
 import subprocess
 import sys
 from dataclasses import asdict
+from pathlib import Path
 
 from pygments.styles.monokai import MonokaiStyle
+from rich.style import Style
 
 from agent_code import output as output_module
 from agent_code.output import (
     _PYGMENTS_COLOR_MAP,
+    OutputChunk,
+    Span,
     _markdown_consoles,
     markdown_fragments,
 )
 from agent_code.palette import PALETTE
+from agent_code.theme import TOKENS, style
 
 _HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -102,3 +107,62 @@ def test_markdown_console_cache_is_bounded() -> None:
     for width in range(40, 40 + output_module._MD_CONSOLE_CACHE_LIMIT + 4):
         markdown_fragments("x", width=width)
     assert len(_markdown_consoles) <= output_module._MD_CONSOLE_CACHE_LIMIT
+
+
+def test_every_theme_role_resolves_to_a_valid_style() -> None:
+    """Every role in the single theme table must produce a parseable Rich style."""
+    for role in TOKENS:
+        parsed = Style.parse(style(role))
+        assert isinstance(parsed, Style)
+
+
+def test_unknown_theme_role_fails_fast() -> None:
+    """A missing role is a programming error, not a silent default."""
+    import pytest
+
+    with pytest.raises(KeyError):
+        style("tool.mark.nope")
+
+
+def test_python_renderers_have_no_hex_literals() -> None:
+    """Styling lives in theme.py; renderer modules must not hardcode hex colors."""
+    hex_re = re.compile(r"#[0-9a-fA-F]{6}")
+    root = Path(output_module.__file__).parent / "ui"
+    offenders: list[str] = []
+    for path in root.glob("*.py"):
+        if path.name == "theme.py":
+            continue
+        if hex_re.search(path.read_text(encoding="utf-8")):
+            offenders.append(path.name)
+    assert offenders == []
+
+
+def test_palette_is_only_referenced_by_theme_modules() -> None:
+    """Backend/renderer modules go through ``agent_code.theme``, not ``PALETTE`` directly."""
+    allowed = {"theme.py", "palette.py", "ui\\theme.py", "ui/theme.py"}
+    offenders: list[str] = []
+    for path in Path(output_module.__file__).parent.rglob("*.py"):
+        rel = str(path.relative_to(Path(output_module.__file__).parent))
+        if rel in allowed:
+            continue
+        if "PALETTE" in path.read_text(encoding="utf-8"):
+            offenders.append(rel)
+    assert offenders == []
+
+
+def test_output_chunk_spans_roundtrip_through_transcript() -> None:
+    """Spans survive JSONL serialization and resolve back to themed fragments."""
+    from agent_code.session import _parse_transcript_item, _serialize_transcript_item
+
+    chunk = OutputChunk(
+        "hello\n",
+        spans=(Span("hello", "accent"), Span("\n")),
+        full_width=True,
+    )
+    record = _serialize_transcript_item(chunk)
+    assert record is not None
+    assert record["spans"] == [["accent", "hello"], ["", "\n"]]
+    restored = _parse_transcript_item(record)
+    assert isinstance(restored, OutputChunk)
+    assert restored.spans == chunk.spans
+    assert restored.full_width is True

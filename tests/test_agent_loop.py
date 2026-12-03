@@ -355,9 +355,10 @@ def test_context_compacted_event_renders_one_dim_line() -> None:
     chunks = event_to_chunks(event)
 
     assert len(chunks) == 1
-    assert "context compacted: 94% → 51% (11 messages summarized)" in chunks[0].text
-    assert chunks[0].format == "rich"
-    assert "[dim]" in chunks[0].text
+    assert "context compacted: 94% \u2192 51% (11 messages summarized)" in chunks[0].text
+    assert chunks[0].format == "plain"
+    assert any(span.role == "muted" for span in chunks[0].spans)
+    assert "[dim]" not in chunks[0].text
 
 
 def test_run_agent_has_no_step_cap_by_default_for_long_horizon_tasks(tmp_path: Path) -> None:

@@ -19,7 +19,7 @@ from textual.containers import Vertical
 from textual.widgets import OptionList
 
 from ..context import estimate_messages_tokens
-from ..output import OutputChunk, TranscriptItem
+from ..output import OutputChunk, Span, TranscriptItem
 from ..runtime import PERMISSION_MODES, PromptFallback, PromptRequest, QueuedPrompt, RuntimeState
 from ..session import Session, format_session_label, list_sessions
 from ..slash import SlashContext, SlashRegistry, dispatch_slash
@@ -204,7 +204,7 @@ class AgentApp(App[None]):
                     self._run_turn(prompt_text, wire)
                 except Exception as exc:
                     detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-                    self._worker_sink([Line(f"[error] {exc}\n{detail}", markup=False)])
+                    self._worker_sink([Line(f"[error] {exc}\n{detail}")])
                 finally:
                     self._worker_sink([TurnEnded()])
                     self._drain_pending_into_jobs()
@@ -237,7 +237,7 @@ class AgentApp(App[None]):
         if text.startswith("/"):
             result = dispatch_slash(text, self._current_slash_context())
             if result.handled and result.message:
-                self._worker_sink([Line(str(result.message), markup=result.markup)])
+                self._worker_sink([Line(str(result.message))])
             if result.should_query:
                 self._worker_sink([PromptEcho(result.prompt)])
                 self._job_queue.put(result.prompt)
@@ -397,12 +397,15 @@ class AgentApp(App[None]):
             return True
         self._sync_status()
         if result.message:
-            self._commit_item(
-                OutputChunk(
-                    str(result.message) + "\n",
-                    format="rich" if result.markup else "plain",
+            if result.spans:
+                self._commit_item(
+                    OutputChunk(
+                        str(result.message) + "\n",
+                        spans=(*result.spans, Span("\n")),
+                    )
                 )
-            )
+            else:
+                self._commit_item(OutputChunk(str(result.message) + "\n"))
         if result.should_query:
             if self._busy.is_set():
                 self._state.enqueue_input(result.prompt, display=result.prompt)
@@ -424,7 +427,10 @@ class AgentApp(App[None]):
         current_id = ctx.session_id
         summaries = list_sessions(cwd)
         if not summaries:
-            self._commit_item(OutputChunk("[dim]No sessions found.[/dim]\n", format="rich"))
+            notice = "No sessions found."
+            self._commit_item(
+                OutputChunk(notice + "\n", spans=(Span(notice, "help.description"), Span("\n")))
+            )
             return
 
         candidates = [
@@ -447,8 +453,12 @@ class AgentApp(App[None]):
             if 0 <= option_index < len(candidates):
                 self._switch_session(candidates[option_index].session_id)
             else:
+                notice = "Resume cancelled."
                 self.query_one(BlockLog).append_item(
-                    OutputChunk("[dim]Resume cancelled.[/dim]\n", format="rich")
+                    OutputChunk(
+                        notice + "\n",
+                        spans=(Span(notice, "help.description"), Span("\n")),
+                    )
                 )
 
         self._approval_ctrl.begin(
@@ -513,8 +523,16 @@ class AgentApp(App[None]):
             log.append_item(self._banner)
         for item in session.replay_items():
             log.append_item(item)
-        msg = notice or f"[dim]Resumed session {session.session_id}[/dim]"
-        log.append_item(OutputChunk(msg + "\n", format="rich"))
+        if notice:
+            log.append_item(OutputChunk(notice + "\n"))
+        else:
+            message = f"Resumed session {session.session_id}"
+            log.append_item(
+                OutputChunk(
+                    message + "\n",
+                    spans=(Span(message, "help.description"), Span("\n")),
+                )
+            )
         self._refresh_live()
         self._sync_status()
         return True

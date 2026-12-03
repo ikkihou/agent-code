@@ -24,10 +24,9 @@ class ThinkingDelta:
 
 @dataclass(frozen=True)
 class Line:
-    """Single notification line (status, hook, or error), optionally containing Rich markup."""
+    """Single plain notification line (status, hook, or error)."""
 
     text: str
-    markup: bool = False
 
 
 @dataclass(frozen=True)

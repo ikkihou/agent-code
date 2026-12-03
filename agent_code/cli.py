@@ -16,7 +16,7 @@ from .agent import build_system_prompt, run_agent
 from .approval import render_diff
 from .context import ContextBudget, estimate_messages_tokens, resolve_window
 from .model import create_provider
-from .output import TranscriptItem
+from .output import OutputChunk, TranscriptItem
 from .runtime import PERMISSION_MODES, RuntimeState
 from .scheduler import CronScheduler
 from .session import Session, format_sessions_table
@@ -96,7 +96,7 @@ class _ConsoleWireSink:
             if isinstance(event, TextDelta):
                 console.print(event.text, markup=False, highlight=False, end="")
             elif isinstance(event, Line):
-                console.print(event.text, markup=event.markup, highlight=False)
+                console.print(event.text, highlight=False)
             elif isinstance(event, PromptEcho):
                 console.print(f"> {event.text}", markup=False, highlight=False)
             elif isinstance(event, ToolCallStarted):
@@ -238,9 +238,16 @@ def _run_oneshot_input(
     )
     if slash_result.handled:
         if slash_result.choose_session and not slash_result.message:
-            console.print(format_sessions_table(cwd), markup=True)
+            console.print(format_sessions_table(cwd))
         elif slash_result.message:
-            console.print(slash_result.message, markup=slash_result.markup)
+            if slash_result.spans:
+                console.print(
+                    chunk_to_text(
+                        OutputChunk(str(slash_result.message), spans=slash_result.spans)
+                    )
+                )
+            else:
+                console.print(slash_result.message)
         if not slash_result.should_query:
             return
         target_prompt = slash_result.prompt

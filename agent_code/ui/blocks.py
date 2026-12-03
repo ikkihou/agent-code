@@ -15,9 +15,9 @@ from textual.widgets import Collapsible, Static
 
 from ..approval import render_diff
 from ..output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
+from ..theme import style
 from .events import format_tool_call
 from .render import chunk_to_text, diff_line_style
-from .theme import PALETTE
 from .transcript import format_step_title
 
 BLOCK_GUTTER = 2
@@ -112,23 +112,18 @@ class TextBlock(_SelectableStatic):
 def _style_thinking_label(duration: float) -> Content:
     """Build a multi-toned Content label for a ThinkingBlock."""
     text = Text()
-    text.append("✻", style=f"bold {PALETTE.accent_alt}")
-    text.append(" Thought", style=f"italic {PALETTE.muted}")
+    text.append("✻", style=style("thinking.mark"))
+    text.append(" Thought", style=style("thinking.label"))
     if duration > 0:
         dur_str = f"{max(1, round(duration * 1000))}ms" if duration < 1 else f"{duration:.1f}s"
-        text.append(f" for {dur_str}", style=f"italic {PALETTE.faint}")
+        text.append(f" for {dur_str}", style=style("thinking.duration"))
     return Content.from_rich_text(text)
 
 
 def _style_tool_label(title: str, status: str) -> Content:
     """Build a multi-toned Content label for a ToolCallBlock."""
-    mark_colors = {
-        "ok": f"bold {PALETTE.success}",
-        "error": f"bold {PALETTE.error}",
-        "declined": f"bold {PALETTE.warning}",
-        "skipped": f"bold {PALETTE.warning}",
-    }
-    mark_style = mark_colors.get(status, f"bold {PALETTE.success}")
+    status_key = status if status in ("ok", "error", "declined", "skipped") else "ok"
+    mark_style = style(f"tool.mark.{status_key}")
     text = Text()
     mark, _, rest = title.partition(" ")
     text.append(mark, style=mark_style)
@@ -143,13 +138,13 @@ def _style_tool_label(title: str, status: str) -> Content:
             break
     if " · " in rest:
         name, summary = rest.split(" · ", 1)
-        text.append(name, style=f"bold {PALETTE.fg}")
-        text.append(" · ", style=PALETTE.faint)
-        text.append(summary, style=PALETTE.info)
+        text.append(name, style=style("tool.name"))
+        text.append(" · ", style=style("tool.sep"))
+        text.append(summary, style=style("tool.summary"))
     else:
-        text.append(rest, style=f"bold {PALETTE.fg}")
+        text.append(rest, style=style("tool.name"))
     if suffix:
-        text.append(suffix, style=f"italic {PALETTE.warning}")
+        text.append(suffix, style=style("tool.suffix"))
     return Content.from_rich_text(text)
 
 
@@ -162,22 +157,22 @@ def _style_step_label(
 ) -> Content:
     """Build a multi-toned Content label for a StepBlock."""
     text = Text()
-    text.append("✻ ", style=f"bold {PALETTE.accent_alt}")
+    text.append("✻ ", style=style("step.mark"))
     if thinking_count <= 0 and tool_count <= 0:
-        text.append("0 steps", style=PALETTE.muted)
+        text.append("0 steps", style=style("step.empty"))
         return Content.from_rich_text(text)
     if thinking_count > 0:
-        text.append(f"{thinking_count} thinking", style=f"italic {PALETTE.muted}")
+        text.append(f"{thinking_count} thinking", style=style("step.thinking"))
         if tool_count > 0:
-            text.append(", ", style=PALETTE.faint)
+            text.append(", ", style=style("step.sep"))
     if tool_count > 0:
         noun = "tool" if tool_count == 1 else "tools"
         if has_error:
-            tool_style = f"bold {PALETTE.error}"
+            tool_style = style("step.tools.error")
         elif has_warn:
-            tool_style = f"bold {PALETTE.warning}"
+            tool_style = style("step.tools.warn")
         else:
-            tool_style = f"bold {PALETTE.accent}"
+            tool_style = style("step.tools")
         text.append(f"{tool_count} {noun}", style=tool_style)
     return Content.from_rich_text(text)
 
@@ -196,7 +191,7 @@ class ThinkingBlock(Collapsible):
         self._styled_label = _style_thinking_label(item.duration)
         super().__init__(
             _SelectableStatic(
-                Text(item.text.rstrip("\n"), style=f"italic {PALETTE.muted}"),
+                Text(item.text.rstrip("\n"), style=style("thinking.body")),
                 markup=False,
             ),
             title=title,
@@ -221,19 +216,19 @@ def _append_dict_args(detail: Text, parsed: dict[object, object]) -> None:
     for index, (raw_key, value) in enumerate(parsed.items()):
         if index:
             detail.append("\n")
-        detail.append(f"{raw_key}", style=f"bold {PALETTE.info}")
-        detail.append(": ", style=PALETTE.faint)
+        detail.append(f"{raw_key}", style=style("detail.key"))
+        detail.append(": ", style=style("detail.sep"))
         if isinstance(value, str):
             if "\n" in value:
                 detail.append("\n")
                 for line_idx, line in enumerate(value.splitlines()):
                     if line_idx:
                         detail.append("\n")
-                    detail.append(f"  {line}", style=PALETTE.fg)
+                    detail.append(f"  {line}", style=style("detail.value"))
             else:
-                detail.append(value, style=PALETTE.fg)
+                detail.append(value, style=style("detail.value"))
         else:
-            detail.append(json.dumps(value, ensure_ascii=False), style=PALETTE.accent_alt)
+            detail.append(json.dumps(value, ensure_ascii=False), style=style("detail.value.alt"))
 
 
 def _format_tool_detail(item: ToolCallItem) -> Text:
@@ -255,15 +250,15 @@ def _format_tool_detail(item: ToolCallItem) -> Text:
     ):
         path = str(parsed.get("file_path") or "file")
         diff_text = render_diff(parsed["old_string"], parsed["new_string"], path, markup=False)
-        detail.append("diff ", style=PALETTE.muted)
-        detail.append(f"{path}\n", style=f"bold {PALETTE.accent}")
+        detail.append("diff ", style=style("detail.diff.label"))
+        detail.append(f"{path}\n", style=style("detail.path"))
         for line in diff_text.splitlines():
             detail.append(line + "\n", style=diff_line_style(line))
     elif (
         item.name == "bash" and isinstance(parsed, dict) and isinstance(parsed.get("command"), str)
     ):
-        detail.append("$ ", style=f"bold {PALETTE.accent}")
-        detail.append(str(parsed["command"]), style=f"bold {PALETTE.fg}")
+        detail.append("$ ", style=style("detail.command.prompt"))
+        detail.append(str(parsed["command"]), style=style("detail.command"))
         extras = {k: v for k, v in parsed.items() if k != "command"}
         if extras:
             detail.append("\n")
@@ -271,15 +266,17 @@ def _format_tool_detail(item: ToolCallItem) -> Text:
     elif isinstance(parsed, dict) and parsed:
         _append_dict_args(detail, parsed)
     else:
-        detail.append("args: ", style=PALETTE.muted)
-        detail.append(raw_args or "(none)", style=PALETTE.faint)
+        detail.append("args: ", style=style("detail.args.label"))
+        detail.append(raw_args or "(none)", style=style("detail.args.empty"))
 
     if item.result:
         if len(detail) and not detail.plain.endswith("\n"):
             detail.append("\n")
-        label_style = f"bold {PALETTE.error}" if item.status == "error" else f"bold {PALETTE.muted}"
+        label_style = (
+            style("result.label.error") if item.status == "error" else style("result.label")
+        )
         detail.append("\nresult:\n", style=label_style)
-        result_style = PALETTE.error if item.status == "error" else PALETTE.fg
+        result_style = style("result.error") if item.status == "error" else style("result")
         detail.append(item.result.rstrip("\n"), style=result_style)
     return detail
 

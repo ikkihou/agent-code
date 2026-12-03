@@ -17,15 +17,14 @@ from rich.syntax import PygmentsSyntaxTheme
 from rich.text import Text
 from rich.theme import Theme as RichTheme
 
-from .palette import PALETTE
+from .theme import THEME, style
 
-OutputFormat = Literal["plain", "rich", "markdown"]
+OutputFormat = Literal["plain", "markdown"]
 StyleAndText = tuple[str, str]
 OutputWriter = Callable[["OutputChunk"], None]
 
 _MD_DEFAULT_WIDTH = 100
 _MD_CONSOLE_CACHE_LIMIT = 8
-_offscreen_console: Console | None = None
 _markdown_consoles: dict[int, Console] = {}
 _markdown_lock = threading.Lock()
 
@@ -34,15 +33,15 @@ _PYGMENTS_COLOR_MAP: dict[str, str] = {
     # Monokai foregrounds remapped onto the agent palette. Pygments resolves the most
     # specific token first, so remapping *colors* keeps every token coherent instead
     # of overriding a handful of token classes and leaking the rest.
-    "#f8f8f2": PALETTE.fg,
-    "#959077": PALETTE.faint,
-    "#66d9ef": PALETTE.info,
-    "#a6e22e": PALETTE.accent,
-    "#e6db74": PALETTE.success,
-    "#ae81ff": PALETTE.accent_alt,
-    "#ed007e": PALETTE.accent_alt,
-    "#ff4689": PALETTE.accent_alt,
-    "#1e0010": PALETTE.bg,
+    "#f8f8f2": THEME.palette.fg,
+    "#959077": THEME.palette.faint,
+    "#66d9ef": THEME.palette.info,
+    "#a6e22e": THEME.palette.accent,
+    "#e6db74": THEME.palette.success,
+    "#ae81ff": THEME.palette.accent_alt,
+    "#ed007e": THEME.palette.accent_alt,
+    "#ff4689": THEME.palette.accent_alt,
+    "#1e0010": THEME.palette.bg,
 }
 _HEX_COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -58,7 +57,7 @@ def _remap_syntax_colors(spec: str) -> str:
 class _AgentSyntaxStyle(MonokaiStyle):
     """Pygments style: Monokai's token coverage repainted with the agent palette."""
 
-    background_color = PALETTE.panel
+    background_color = THEME.palette.panel
     styles = {token: _remap_syntax_colors(spec) for token, spec in MonokaiStyle.styles.items()}
 
 
@@ -66,32 +65,45 @@ SYNTAX_THEME = PygmentsSyntaxTheme(_AgentSyntaxStyle)
 
 _MARKDOWN_THEME = RichTheme(
     {
-        "markdown.h1": f"bold {PALETTE.accent}",
-        "markdown.h1.border": PALETTE.line_strong,
-        "markdown.h2": f"bold {PALETTE.accent}",
-        "markdown.h3": f"bold {PALETTE.accent_alt}",
-        "markdown.h4": f"bold {PALETTE.fg}",
-        "markdown.code": f"bold {PALETTE.accent} on {PALETTE.panel}",
-        "markdown.code_block": f"{PALETTE.fg} on {PALETTE.panel}",
-        "markdown.block_quote": f"italic {PALETTE.muted}",
-        "markdown.block_quote.border": PALETTE.accent,
-        "markdown.item.bullet": f"bold {PALETTE.accent}",
-        "markdown.item.number": f"bold {PALETTE.accent}",
-        "markdown.hr": PALETTE.line_strong,
-        "markdown.link": f"bold {PALETTE.accent}",
-        "markdown.link_url": f"underline {PALETTE.info}",
+        "markdown.h1": style("md.h1"),
+        "markdown.h1.border": style("md.h1.border"),
+        "markdown.h2": style("md.h2"),
+        "markdown.h3": style("md.h3"),
+        "markdown.h4": style("md.h4"),
+        "markdown.code": style("md.code"),
+        "markdown.code_block": style("md.code_block"),
+        "markdown.block_quote": style("md.quote"),
+        "markdown.block_quote.border": style("md.quote.border"),
+        "markdown.item.bullet": style("md.bullet"),
+        "markdown.item.number": style("md.number"),
+        "markdown.hr": style("md.hr"),
+        "markdown.link": style("md.link"),
+        "markdown.link_url": style("md.link_url"),
     }
 )
 
 
 @dataclass(frozen=True)
+class Span:
+    """One piece of text tagged with a semantic style role (never a concrete style)."""
+
+    text: str
+    role: str = ""
+
+
+@dataclass(frozen=True)
 class OutputChunk:
-    """Static text unit with optional Rich style fragments and full-width padding intent."""
+    """Static text unit carrying semantic spans, a content type, and layout intent.
+
+    Each span names a role that the frontend resolves through
+    :func:`agent_code.theme.style`; ``text`` stays ANSI-free for transcripts and other
+    plain consumers.
+    """
 
     text: str
     format: OutputFormat = "plain"
-    fragments: tuple[StyleAndText, ...] = ()
     full_width: bool = False
+    spans: tuple[Span, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,36 +128,12 @@ class ToolCallItem:
 TranscriptItem = OutputChunk | ThinkingItem | ToolCallItem
 
 
-def _get_offscreen_console() -> Console:
-    """Return a shared wide offscreen Console for parsing Rich markup without wrapping."""
-    global _offscreen_console
-    if _offscreen_console is None:
-        _offscreen_console = Console(
-            file=StringIO(),
-            force_terminal=True,
-            color_system="truecolor",
-            width=4096,
-        )
-    return _offscreen_console
-
-
 def _style_to_inline_str(style: object) -> str:
     """Convert a Rich Style object into an inline style string."""
     if style is None:
         return ""
     text = str(style)
     return "" if text == "none" else text
-
-
-def rich_markup_fragments(markup_text: str) -> list[StyleAndText]:
-    """Parse Rich markup text into ``(style, text)`` fragments."""
-    console = _get_offscreen_console()
-    text = console.render_str(markup_text, markup=True, highlight=False)
-    return [
-        (_style_to_inline_str(segment.style), segment.text)
-        for segment in console.render(text, console.options)
-        if segment.text
-    ]
 
 
 class _LeftHeading(Heading):
@@ -156,11 +144,11 @@ class _LeftHeading(Heading):
         text.justify = "left"
         if self.tag == "h1":
             yield Text.assemble(
-                ("▍ ", f"bold {PALETTE.accent}"), (text.plain, f"bold underline {PALETTE.accent}")
+                ("▍ ", style("md.heading.marker")), (text.plain, style("md.heading.h1"))
             )
         elif self.tag == "h2":
             yield Text.assemble(
-                ("▎ ", f"bold {PALETTE.accent}"), (text.plain, f"bold {PALETTE.accent}")
+                ("▎ ", style("md.heading.marker")), (text.plain, style("md.heading.h2"))
             )
         else:
             yield text
@@ -207,20 +195,18 @@ def markdown_fragments(text: str, width: int | None = None) -> list[StyleAndText
         ]
 
     merged: list[StyleAndText] = []
-    for style, piece in segments:
-        if merged and merged[-1][0] == style:
-            merged[-1] = (style, merged[-1][1] + piece)
+    for frag_style, piece in segments:
+        if merged and merged[-1][0] == frag_style:
+            merged[-1] = (frag_style, merged[-1][1] + piece)
         else:
-            merged.append((style, piece))
+            merged.append((frag_style, piece))
     return merged
 
 
 def chunk_fragments(chunk: OutputChunk, width: int | None = None) -> list[StyleAndText]:
     """Normalize an OutputChunk into ``(style, text)`` fragments."""
-    if chunk.fragments:
-        return list(chunk.fragments)
-    if chunk.format == "rich":
-        return rich_markup_fragments(chunk.text)
+    if chunk.spans:
+        return [(style(span.role) if span.role else "", span.text) for span in chunk.spans]
     if chunk.format == "markdown":
         return markdown_fragments(chunk.text, width=width)
     if chunk.text:
@@ -238,15 +224,15 @@ def pad_full_width(fragments: Iterable[StyleAndText], columns: int) -> list[Styl
     line_has_text = False
     line_style = ""
 
-    def append_fragment(style: str, text: str) -> None:
+    def append_fragment(frag_style: str, text: str) -> None:
         if not text:
             return
-        if padded and padded[-1][0] == style:
-            padded[-1] = (style, padded[-1][1] + text)
+        if padded and padded[-1][0] == frag_style:
+            padded[-1] = (frag_style, padded[-1][1] + text)
         else:
-            padded.append((style, text))
+            padded.append((frag_style, text))
 
-    for style, text in fragments:
+    for frag_style, text in fragments:
         text = text.expandtabs(8)
         start = 0
         for index, char in enumerate(text):
@@ -254,14 +240,14 @@ def pad_full_width(fragments: Iterable[StyleAndText], columns: int) -> list[Styl
                 continue
             segment = text[start:index]
             if segment:
-                append_fragment(style, segment)
+                append_fragment(frag_style, segment)
                 line_width += cell_len(segment)
                 line_has_text = True
-                if style:
-                    line_style = style
+                if frag_style:
+                    line_style = frag_style
             if line_has_text and line_style and line_width < columns:
                 append_fragment(line_style, " " * (columns - line_width))
-            append_fragment(style, "\n")
+            append_fragment(frag_style, "\n")
             line_width = 0
             line_has_text = False
             line_style = ""
@@ -269,11 +255,11 @@ def pad_full_width(fragments: Iterable[StyleAndText], columns: int) -> list[Styl
 
         tail = text[start:]
         if tail:
-            append_fragment(style, tail)
+            append_fragment(frag_style, tail)
             line_width += cell_len(tail)
             line_has_text = True
-            if style:
-                line_style = style
+            if frag_style:
+                line_style = frag_style
 
     if line_has_text and line_style and line_width < columns:
         append_fragment(line_style, " " * (columns - line_width))

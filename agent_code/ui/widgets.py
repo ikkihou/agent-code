@@ -13,10 +13,10 @@ from textual.message import Message
 from textual.widgets import Static, TextArea
 
 from ..runtime import RuntimeState
+from ..theme import style
 from .gitinfo import GitInfo, read_git
 from .paste import PasteCache, is_oversized_paste
 from .render import render_status
-from .theme import PALETTE
 
 _MODE_CLASSES: dict[str, str] = {
     "default": "mode-default",
@@ -326,7 +326,7 @@ class HintBar(Static):
         text = Text()
         for index, (key, description) in enumerate(cls.HINTS):
             if index:
-                text.append(" · ", style=PALETTE.faint)
-            text.append(key, style=f"bold {PALETTE.muted}")
-            text.append(f" {description}", style=PALETTE.faint)
+                text.append(" · ", style=style("hint.sep"))
+            text.append(key, style=style("hint.key"))
+            text.append(f" {description}", style=style("hint.desc"))
         return text

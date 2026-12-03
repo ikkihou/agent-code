@@ -11,10 +11,10 @@ from rich.text import Text
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
-from ..output import OutputChunk
+from ..output import OutputChunk, Span
 from ..runtime import PromptRequest, RuntimeState
+from ..theme import style
 from .live import LiveArea, cap_preview_lines
-from .theme import PALETTE
 from .widgets import QuestionLine
 
 
@@ -59,14 +59,14 @@ def build_prompt_options(request: PromptRequest) -> tuple[list[tuple[str, str]],
 def format_prompt_option(hotkey: str, description: str) -> Text:
     """Format an interactive confirm/choice option with a highlighted shortcut key."""
     if hotkey in ("y", "Y"):
-        key_style = f"bold {PALETTE.success}"
+        key_style = style("prompt.key.yes")
     elif hotkey in ("n", "N", "0"):
-        key_style = f"bold {PALETTE.warning}"
+        key_style = style("prompt.key.no")
     else:
-        key_style = f"bold {PALETTE.accent}"
+        key_style = style("prompt.key")
     label = Text()
     label.append(f" {hotkey} ", style=key_style)
-    label.append(f" {description}", style=PALETTE.fg)
+    label.append(f" {description}", style=style("prompt.option"))
     return label
 
 
@@ -78,20 +78,20 @@ def format_prompt_answer(request: PromptRequest, answer: str) -> OutputChunk:
         question = str(request.get("message") or "Confirm")
     lower = answer.lower()
     if lower.startswith("yes"):
-        ans_style = f"bold {PALETTE.success}"
+        answer_role = "prompt.answer.yes"
     elif lower in ("no", "skip"):
-        ans_style = f"bold {PALETTE.warning}"
+        answer_role = "prompt.answer.no"
     else:
-        ans_style = f"bold {PALETTE.accent}"
+        answer_role = "prompt.answer"
     text = f"? {question} → {answer}\n"
-    fragments = (
-        (f"bold {PALETTE.accent}", "? "),
-        (PALETTE.muted, question),
-        (PALETTE.faint, " → "),
-        (ans_style, answer),
-        ("", "\n"),
+    spans = (
+        Span("? ", "prompt.question.mark"),
+        Span(question, "prompt.question"),
+        Span(" → ", "prompt.arrow"),
+        Span(answer, answer_role),
+        Span("\n"),
     )
-    return OutputChunk(text, fragments=fragments)
+    return OutputChunk(text, spans=spans)
 
 
 @dataclass
@@ -161,7 +161,7 @@ class ApprovalController:
         )
         self._menu.display = True
         self._question_line.update(
-            Text(format_prompt_question(request), style=f"bold {PALETTE.accent}")
+            Text(format_prompt_question(request), style=style("prompt.question.line"))
         )
         self._on_change(None)
 

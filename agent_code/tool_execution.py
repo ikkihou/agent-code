@@ -328,7 +328,7 @@ def execute_one_tool_call(
             signal=state.abort_event,
         ):
             status = "ok" if hook["success"] else f"warning: {hook['output']}"
-            wire.send(Line(f"hook: PostToolUse {call.name} {status}", markup=True))
+            wire.send(Line(f"hook: PostToolUse {call.name} {status}"))
     return block
 
 

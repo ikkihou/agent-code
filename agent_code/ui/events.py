@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 
-from rich.markup import escape
-
 from ..approval import render_diff
-from ..output import OutputChunk, StyleAndText
+from ..output import OutputChunk, Span
 from ..wire import (
     CommandPreview,
     ContextCompacted,
@@ -17,7 +15,7 @@ from ..wire import (
     ToolCallCompleted,
     WireEvent,
 )
-from .theme import PALETTE
+from .render import diff_line_role
 
 _TOOL_MARKS: dict[str, str] = {"ok": "✓", "error": "✗", "declined": "⊘", "skipped": "⊘"}
 _MAX_FOLD_NAMES = 6
@@ -123,21 +121,45 @@ def tool_fold_chunk(items: list[tuple[str, str]]) -> OutputChunk | None:
 def event_to_chunks(event: WireEvent) -> list[OutputChunk]:
     """Convert a non-streaming wire event into a list of display OutputChunks."""
     if isinstance(event, Line):
-        return [OutputChunk(event.text + "\n", format="rich" if event.markup else "plain")]
+        return [OutputChunk(event.text + "\n")]
     if isinstance(event, PromptEcho):
         return [render_user_prompt(event.text)]
     if isinstance(event, ToolCallCompleted):
         chunk = tool_fold_chunk([(event.name, tool_outcome(event))])
         return [chunk] if chunk is not None else []
     if isinstance(event, DiffPreview):
+        header = f"\nDiff for {event.path}:"
+        header_spans = (
+            Span("\n"),
+            Span("Diff for ", "diff.meta"),
+            Span(event.path, "detail.path"),
+            Span(":", "diff.meta"),
+        )
+        diff_text = render_diff(event.old, event.new, event.path, markup=False)
+        diff_spans = tuple(
+            Span(line + "\n", diff_line_role(line)) for line in diff_text.splitlines()
+        )
         return [
-            OutputChunk(f"\nDiff for {escape(event.path)}:", format="rich"),
-            OutputChunk(render_diff(event.old, event.new, event.path) + "\n", format="rich"),
+            OutputChunk(header, spans=header_spans),
+            OutputChunk(diff_text + "\n", spans=diff_spans),
         ]
     if isinstance(event, CommandPreview):
-        return [OutputChunk(f"\nCommand: {event.command}\n", format="rich")]
+        text = f"\nCommand: {event.command}\n"
+        spans = (
+            Span("\n"),
+            Span("Command: ", "diff.meta"),
+            Span(event.command, "detail.command"),
+            Span("\n"),
+        )
+        return [OutputChunk(text, spans=spans)]
     if isinstance(event, ContextCompacted):
-        return [OutputChunk(f"[dim]{event.describe()}[/dim]\n", format="rich")]
+        description = event.describe()
+        return [
+            OutputChunk(
+                description + "\n",
+                spans=(Span(description, "muted"), Span("\n")),
+            )
+        ]
     return []
 
 
@@ -147,6 +169,5 @@ def render_user_prompt(text: str) -> OutputChunk:
     if not normalized.strip():
         return OutputChunk("")
     body = "\n".join(f" {line}" for line in normalized.splitlines())
-    style = f"bold {PALETTE.fg} on {PALETTE.echo}"
-    fragments: tuple[StyleAndText, ...] = ((style, body), ("", "\n"))
-    return OutputChunk(body + "\n", fragments=fragments, full_width=True)
+    spans = (Span(body, "prompt.echo"), Span("\n"))
+    return OutputChunk(body + "\n", spans=spans, full_width=True)

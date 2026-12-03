@@ -11,8 +11,8 @@ from textual.widgets.option_list import Option
 
 from ..session import format_session_label, list_sessions
 from ..slash import SlashRegistry
+from ..theme import style
 from .completer import FileMentionCompleter, SlashCompleter, Suggestion
-from .theme import PALETTE
 
 if TYPE_CHECKING:
     from .widgets import PromptInput
@@ -21,11 +21,11 @@ if TYPE_CHECKING:
 def format_suggestion_option(suggestion: Suggestion, pad_width: int) -> Text:
     """Format a completion candidate with a left token column and a dimmed meta description."""
     label = Text()
-    label.append(suggestion.insert, style=f"bold {PALETTE.accent}")
+    label.append(suggestion.insert, style=style("completion.insert"))
     if suggestion.meta and suggestion.meta != suggestion.insert:
         gap = max(2, pad_width - len(suggestion.insert) + 2)
         label.append(" " * gap)
-        label.append(suggestion.meta, style=PALETTE.muted)
+        label.append(suggestion.meta, style=style("completion.meta"))
     return label
 
 

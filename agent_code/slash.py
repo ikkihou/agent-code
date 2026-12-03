@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .context import DEFAULT_COMPACT_THRESHOLD, ratio_bar, resolve_window
-from .palette import PALETTE
+from .output import Span
 from .runtime import PERMISSION_MODES, RuntimeState
 
 
@@ -34,7 +34,7 @@ class SlashResult:
     should_query: bool = False
     prompt: str = ""
     message: str = ""
-    markup: bool = False
+    spans: tuple[Span, ...] = ()
     should_exit: bool = False
     resume_session_id: str | None = None
     choose_session: bool = False
@@ -96,14 +96,19 @@ def _cmd_help(_args: list[str], ctx: SlashContext) -> SlashResult:
     registry = ctx.registry or default_slash_registry()
     commands = registry.commands()
     pad = max((len(c.name) + 1 for c in commands), default=12)
-    lines = [f"[bold {PALETTE.accent}]Available commands:[/bold {PALETTE.accent}]"]
+    spans: list[Span] = [Span("Available commands:", "help.title")]
     for command in commands:
         name_col = f"/{command.name}".ljust(pad)
-        lines.append(
-            f"  [bold {PALETTE.accent}]{name_col}[/bold {PALETTE.accent}]  "
-            f"[{PALETTE.muted}]{command.description}[/{PALETTE.muted}]"
+        spans.extend(
+            [
+                Span("\n"),
+                Span(f"  {name_col}", "help.command"),
+                Span("  "),
+                Span(command.description, "help.description"),
+            ]
         )
-    return SlashResult(handled=True, message="\n".join(lines), markup=True)
+    message = "".join(span.text for span in spans)
+    return SlashResult(handled=True, message=message, spans=tuple(spans))
 
 
 def _cmd_model(args: list[str], ctx: SlashContext) -> SlashResult:
@@ -183,9 +188,12 @@ def _cmd_permissions(args: list[str], ctx: SlashContext) -> SlashResult:
 
 def _cmd_sessions(_args: list[str], ctx: SlashContext) -> SlashResult:
     """Format a table of saved sessions in the current working directory."""
-    from .session import format_sessions_table
+    from .session import format_sessions_table, list_sessions
 
-    return SlashResult(handled=True, message=format_sessions_table(ctx.cwd), markup=True)
+    if not list_sessions(ctx.cwd):
+        text = "No sessions found."
+        return SlashResult(handled=True, message=text, spans=(Span(text, "help.description"),))
+    return SlashResult(handled=True, message=format_sessions_table(ctx.cwd))
 
 
 def _cmd_resume(args: list[str], ctx: SlashContext) -> SlashResult:
@@ -195,18 +203,24 @@ def _cmd_resume(args: list[str], ctx: SlashContext) -> SlashResult:
     if not args:
         summaries = list_sessions(ctx.cwd)
         if not summaries:
-            return SlashResult(handled=True, message="[dim]No sessions found.[/dim]", markup=True)
+            text = "No sessions found."
+            return SlashResult(
+                handled=True,
+                message=text,
+                spans=(Span(text, "help.description"),),
+            )
         return SlashResult(handled=True, choose_session=True)
 
     target = args[0].strip()
     session = Session.resolve(ctx.cwd, target)
     if session is None:
         return SlashResult(handled=True, message=f"Session not found: {target}")
+    notice = f"Resumed session {session.session_id}"
     return SlashResult(
         handled=True,
         resume_session_id=session.session_id,
-        message=f"[dim]Resumed session {session.session_id}[/dim]",
-        markup=True,
+        message=notice,
+        spans=(Span(notice, "help.description"),),
     )
 
 

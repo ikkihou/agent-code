@@ -17,6 +17,7 @@ from agent_code.agent import run_agent
 from agent_code.model import ModelResponse, ModelStreamEvent
 from agent_code.output import (
     OutputChunk,
+    Span,
     TranscriptItem,
     chunk_fragments,
     markdown_fragments,
@@ -607,7 +608,8 @@ def test_event_to_chunks_renders_wire_events() -> None:
 
     diff = event_to_chunks(DiffPreview(path="a.py", old="x\n", new="y\n"))
     assert len(diff) == 2
-    assert diff[0].format == "rich"
+    assert diff[0].format == "plain"
+    assert any(span.role == "detail.path" for span in diff[0].spans)
     assert "+y" in diff[1].text
 
     cmd = event_to_chunks(CommandPreview(command="echo hi"))
@@ -619,13 +621,12 @@ def test_event_to_chunks_renders_wire_events() -> None:
     assert event_to_chunks(TurnEnded()) == []
 
 
-def test_chunk_fragments_normalizes_plain_and_rich() -> None:
+def test_chunk_fragments_normalizes_plain_and_spans() -> None:
+    from agent_code.theme import style
+
     assert chunk_fragments(OutputChunk("plain\n")) == [("", "plain\n")]
-    rich = chunk_fragments(OutputChunk("[bold]b[/bold]\n", format="rich"))
-    assert ("bold", "b") in rich
-    # Explicit fragments are adopted as-is.
-    explicit = OutputChunk("x", fragments=(("bold", "x"),))
-    assert chunk_fragments(explicit) == [("bold", "x")]
+    spanned = OutputChunk("x", spans=(Span("x", "accent"),))
+    assert chunk_fragments(spanned) == [(style("accent"), "x")]
 
 
 def test_cap_preview_lines_marks_the_elision() -> None:
@@ -638,6 +639,7 @@ def test_cap_preview_lines_marks_the_elision() -> None:
 
 
 def test_render_user_prompt_formats_prompt_blocks() -> None:
+    from agent_code.output import Span, chunk_fragments
     from agent_code.ui.theme import PALETTE
 
     chunk = render_user_prompt("hello")
@@ -648,8 +650,9 @@ def test_render_user_prompt_formats_prompt_blocks() -> None:
     empty = render_user_prompt("")
     assert empty.format == "plain"
     assert empty.text == ""
-    assert (f"bold {PALETTE.fg} on {PALETTE.echo}", " hello") in chunk.fragments
-    assert chunk.fragments[-1] == ("", "\n")
+    assert chunk.spans[0] == Span(" hello", "prompt.echo")
+    assert (f"bold {PALETTE.fg} on {PALETTE.echo}", " hello") in chunk_fragments(chunk)
+    assert chunk.spans[-1] == Span("\n")
 
 
 def test_prompt_echo_and_live_spinner_have_exactly_one_blank_gap() -> None:
@@ -873,8 +876,8 @@ def test_sessions_slash_returns_renderable_message(tmp_path: Path, capsys: Any) 
     captured = capsys.readouterr()
     assert captured.out == ""
     assert result.handled is True
-    assert result.markup is True
-    assert result.message == "[dim]No sessions found.[/dim]"
+    assert result.message == "No sessions found."
+    assert result.spans == (Span("No sessions found.", "help.description"),)
 
 
 def test_sessions_slash_with_records_returns_text(tmp_path: Path) -> None:

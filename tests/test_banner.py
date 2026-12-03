@@ -75,8 +75,8 @@ def test_narrow_terminal_keeps_the_logo_and_clips_content(
 
 
 def test_text_is_ansi_free(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``text`` feeds transcripts and plain consumers; styling lives in fragments only."""
+    """``text`` feeds transcripts and plain consumers; styling lives in spans only."""
     chunk: OutputChunk = _banner(120, monkeypatch)
     assert "\x1b" not in chunk.text
-    assert chunk.fragments
-    assert "".join(piece for _, piece in chunk.fragments) == chunk.text
+    assert chunk.spans
+    assert "".join(span.text for span in chunk.spans) == chunk.text
