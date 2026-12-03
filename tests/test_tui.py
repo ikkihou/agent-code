@@ -56,8 +56,9 @@ def test_chunk_to_text_pads_full_width_prompt() -> None:
     text = chunk_to_text(chunk, width=40)
 
     lines = text.plain.split("\n")
-    body = next(line for line in lines if " hello" in line)
-    assert body == " hello" + " " * (40 - len(" hello"))
+    body = next(line for line in lines if "❯ hello" in line)
+    line = " ❯ hello"
+    assert body == line + " " * (40 - len(line))
 
 
 def test_chunk_to_text_plain_passthrough() -> None:

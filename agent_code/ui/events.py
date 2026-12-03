@@ -168,6 +168,20 @@ def render_user_prompt(text: str) -> OutputChunk:
     normalized = text.rstrip()
     if not normalized.strip():
         return OutputChunk("")
-    body = "\n".join(f" {line}" for line in normalized.splitlines())
-    spans = (Span(body, "prompt.echo"), Span("\n"))
-    return OutputChunk(body + "\n", spans=spans, full_width=True)
+    lines = normalized.splitlines()
+    body_parts: list[str] = []
+    spans: list[Span] = []
+    for index, line in enumerate(lines):
+        if index == 0:
+            marker = " ❯ "
+            body_parts.append(marker + line)
+            spans.append(Span(marker, "prompt.echo.mark"))
+            spans.append(Span(line, "prompt.echo"))
+        else:
+            continuation = "   "
+            body_parts.append(continuation + line)
+            spans.append(Span(continuation + line, "prompt.echo"))
+        if index < len(lines) - 1:
+            spans.append(Span("\n"))
+    spans.append(Span("\n"))
+    return OutputChunk("\n".join(body_parts) + "\n", spans=tuple(spans), full_width=True)

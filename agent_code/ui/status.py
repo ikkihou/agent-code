@@ -122,6 +122,8 @@ def bottom_toolbar(
     left: list[StyleAndText] = [(_toolbar_style(mode_token), f" {mode} ")]
     if cwd is not None:
         left.append((_toolbar_style("seg.sep"), " "))
+        left.append((_toolbar_style("seg.sep"), "│"))
+        left.append((_toolbar_style("seg.sep"), " "))
         left.extend(_cwd_fragments(cwd))
     if git is not None and git.branch:
         left.append((_toolbar_style("seg.branch"), f"  git:{git.branch}"))

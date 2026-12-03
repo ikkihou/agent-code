@@ -73,7 +73,11 @@ def _append_spinner_line(text: Text, piece: str) -> None:
         text.append(piece, style=SPINNER_STYLE)
         return
     head, rest = piece.split(" · ", 1)
-    text.append(head, style=SPINNER_STYLE)
+    glyph, _, activity = head.partition(" ")
+    text.append(glyph, style=SPINNER_STYLE)
+    if activity:
+        text.append(" ", style=style("live.spinner.sep"))
+        text.append(activity, style=style("live.spinner.activity"))
     text.append(" · ", style=style("live.spinner.sep"))
     if "  " in rest:
         elapsed, hint = rest.split("  ", 1)
@@ -83,6 +87,26 @@ def _append_spinner_line(text: Text, piece: str) -> None:
         text.append(rest, style=style("live.spinner.elapsed"))
 
 
+def _append_preview_line(text: Text, piece: str) -> None:
+    """Append one Live preview line, separating the approval icon from its detail."""
+    if piece.startswith("⏸"):
+        text.append("⏸", style=style("diff.waiting"))
+        rest = piece[1:]
+        marker = " — "
+        if marker in rest:
+            head, tail = rest.split(marker, 1)
+            text.append(head, style=style("live.preview"))
+            text.append(marker, style=style("live.preview.sep"))
+            text.append(tail, style=style("live.preview.hint"))
+        else:
+            text.append(rest, style=style("live.preview"))
+        return
+    if piece.startswith(("╭", "│", "╰")):
+        text.append(piece, style=style("live.preview.box"))
+        return
+    text.append(piece, style=diff_line_style(piece))
+
+
 def render_live(live: LiveArea, columns: int, now: float) -> Text:
     """Render the uncommitted LiveArea state into a Rich ``Text`` object."""
     text = Text()
@@ -90,7 +114,7 @@ def render_live(live: LiveArea, columns: int, now: float) -> Text:
         if "spinner" in kind:
             _append_spinner_line(text, piece)
         elif "preview" in kind:
-            text.append(piece, style=diff_line_style(piece))
+            _append_preview_line(text, piece)
         elif "steer" in kind:
             text.append(piece, style=style("live.steer"))
         elif "queued" in kind:

@@ -14,6 +14,15 @@ SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
+def format_elapsed(seconds: int) -> str:
+    """Format elapsed turn time compactly (``5s``, ``1m 05s``)."""
+    seconds = max(0, seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, remainder = divmod(seconds, 60)
+    return f"{minutes}m {remainder:02d}s"
+
+
 class LiveArea:
     """Tracks in-flight turn state and incrementally commits closed paragraphs."""
 
@@ -85,24 +94,27 @@ class LiveArea:
 
     def formatted(self, columns: int, now: float) -> list[StyleAndText]:
         """Build styled fragments for the uncommitted Live panel (spinner and pending preview)."""
-        out: list[StyleAndText] = []
+        lines: list[StyleAndText] = []
         if self.turn_active:
-            out.append(("", "\n"))
             spinner = SPINNER_FRAMES[self.spinner_frame % len(SPINNER_FRAMES)]
-            elapsed = max(0, int(now - self.turn_started_at))
+            elapsed = format_elapsed(int(now - self.turn_started_at))
             activity = self.active_tool if self.active_tool else "thinking"
-            line = f"{spinner} {activity} · {elapsed}s  esc to interrupt"
-            out.append(("class:spinner", line))
+            lines.append(("class:spinner", f"{spinner} {activity} · {elapsed}  esc to interrupt"))
         for preview_line in self.pending_preview:
-            out.append(("class:preview", fit_width(preview_line, columns)))
+            lines.append(("class:preview", fit_width(preview_line, columns)))
         for steer_text in self.steering_prompts:
             summary = " ".join(steer_text.split())
-            line = fit_width(f'↪ steering: "{summary}"', columns)
-            out.append(("class:steer", line))
+            lines.append(("class:steer", fit_width(f'↪ steering: "{summary}"', columns)))
         for queued_text in self.queued_prompts:
             summary = " ".join(queued_text.split())
-            line = fit_width(f'⏳ queued: "{summary}"  (ctrl+j to steer)', columns)
-            out.append(("class:queued", line))
+            lines.append(
+                ("class:queued", fit_width(f'⏳ queued: "{summary}"  (ctrl+j to steer)', columns))
+            )
+
+        out: list[StyleAndText] = [("", "\n")] if self.turn_active else []
+        for index, (role, text) in enumerate(lines):
+            suffix = "\n" if index < len(lines) - 1 else ""
+            out.append((role, text + suffix))
         return out
 
 

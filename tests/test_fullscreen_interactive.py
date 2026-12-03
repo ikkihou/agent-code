@@ -579,7 +579,13 @@ def test_live_area_formatted_renders_gap_spinner_tool_and_preview() -> None:
     text = "".join(t for _, t in fragments)
     assert "bash · 5s" in text
     assert "⏸ bash echo hi" in text
+    assert "esc to interrupt\n⏸ bash echo hi" in text
     assert "streaming tail" not in text
+
+    # Each preview row is its own line rather than being concatenated on one row.
+    live.pending_preview = ["first preview", "second preview"]
+    preview_text = "".join(t for _, t in live.formatted(columns=40, now=1005.0))
+    assert "first preview\nsecond preview" in preview_text
 
     # No spinner or gap is rendered while the turn is inactive.
     live.turn_active = False
@@ -599,7 +605,7 @@ def test_event_to_chunks_renders_wire_events() -> None:
     assert chunks[0].text == "hello\n"
 
     echo = event_to_chunks(PromptEcho("hi there"))
-    assert echo[0].text == " hi there\n"  # render_user_prompt's dark-grey block
+    assert echo[0].text == " ❯ hi there\n"  # render_user_prompt's dark-grey block
 
     done = event_to_chunks(ToolCallCompleted(call_id="1", name="read_file"))
     assert done[0].text == "✓ read_file\n"
@@ -645,13 +651,16 @@ def test_render_user_prompt_formats_prompt_blocks() -> None:
     chunk = render_user_prompt("hello")
     assert chunk.format == "plain"
     assert chunk.full_width is True
-    assert chunk.text == " hello\n"
-    assert render_user_prompt("first\nsecond").text == " first\n second\n"
+    assert chunk.text == " ❯ hello\n"
+    assert render_user_prompt("first\nsecond").text == " ❯ first\n   second\n"
     empty = render_user_prompt("")
     assert empty.format == "plain"
     assert empty.text == ""
-    assert chunk.spans[0] == Span(" hello", "prompt.echo")
-    assert (f"bold {PALETTE.fg} on {PALETTE.echo}", " hello") in chunk_fragments(chunk)
+    assert chunk.spans[0] == Span(" ❯ ", "prompt.echo.mark")
+    assert chunk.spans[1] == Span("hello", "prompt.echo")
+    fragments = chunk_fragments(chunk)
+    assert (f"bold {PALETTE.accent} on {PALETTE.echo}", " ❯ ") in fragments
+    assert (f"{PALETTE.fg} on {PALETTE.echo}", "hello") in fragments
     assert chunk.spans[-1] == Span("\n")
 
 
@@ -673,14 +682,16 @@ def test_prompt_chunk_keeps_its_background_and_pads() -> None:
 
     chunk = render_user_prompt("hello")
     fragments = chunk_fragments(chunk)
-    assert (f"bold {PALETTE.fg} on {PALETTE.echo}", " hello") in fragments
+    assert (f"bold {PALETTE.accent} on {PALETTE.echo}", " ❯ ") in fragments
+    assert (f"{PALETTE.fg} on {PALETTE.echo}", "hello") in fragments
 
     padded = "".join(part for _, part in pad_full_width(fragments, 40))
-    assert " hello" + " " * (40 - len(" hello")) + "\n" in padded
+    line = " ❯ hello"
+    assert line + " " * (40 - len(line)) + "\n" in padded
 
     # >80 columns is the regression case for the offscreen Console's width=4096.
     wide = "".join(part for _, part in pad_full_width(fragments, 132))
-    assert " hello" + " " * (132 - len(" hello")) + "\n" in wide
+    assert line + " " * (132 - len(line)) + "\n" in wide
 
 
 def test_pad_full_width_accumulates_across_fragments() -> None:
@@ -745,7 +756,8 @@ def test_commit_renders_at_the_passed_width() -> None:
 
     prompt = chunk_to_text(render_user_prompt("hi"), width=33)
     bar = [line for line in prompt.plain.split("\n") if "hi" in line][0]
-    assert bar == " hi" + " " * (33 - len(" hi"))
+    line = " ❯ hi"
+    assert bar == line + " " * (33 - len(line))
 
 
 def test_live_tail_truncates_by_display_width() -> None:
@@ -783,7 +795,8 @@ def test_transcript_prompt_style_survives_resume(tmp_path: Path) -> None:
     chunk = resumed.transcript_chunks[0]
     assert chunk.full_width is True
     padded = "".join(part for _, part in pad_full_width(chunk_fragments(chunk), 40))
-    assert " hello" + " " * (40 - len(" hello")) + "\n" in padded
+    line = " ❯ hello"
+    assert line + " " * (40 - len(line)) + "\n" in padded
 
 
 # ---- prompt request rendering and option building ---------------------------

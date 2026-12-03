@@ -41,34 +41,38 @@ PaletteSlot = Literal[
 
 @dataclass(frozen=True)
 class Palette:
-    """Color tokens shared between Python Rich renderers and ``styles/default.tcss``."""
+    """Color tokens shared between Python Rich renderers and ``styles/default.tcss``.
+
+    Tuned to the Vesper palette: near-black canvas, white foreground, orange accent,
+    and peppermint for success/info highlights.
+    """
 
     # Chrome surfaces and borders
-    bg: str = "#0d1117"
-    surface: str = "#121721"
-    panel: str = "#181f2c"
-    line: str = "#232c3d"
-    line_strong: str = "#344156"
+    bg: str = "#101010"
+    surface: str = "#101010"
+    panel: str = "#1c1c1c"
+    line: str = "#232323"
+    line_strong: str = "#343434"
 
     # Foreground hierarchy
-    fg: str = "#e2e8f0"
-    muted: str = "#8b98ad"
-    faint: str = "#596579"
+    fg: str = "#ffffff"
+    muted: str = "#a0a0a0"
+    faint: str = "#707070"
 
     # Accents
-    accent: str = "#6cb6ff"
-    accent_alt: str = "#b49bff"
+    accent: str = "#ffc799"
+    accent_alt: str = "#99ffe4"
 
     # Semantic indicators
-    success: str = "#7ee787"
-    warning: str = "#f2cc60"
-    error: str = "#ff7b72"
-    info: str = "#79c0ff"
+    success: str = "#99ffe4"
+    warning: str = "#ffcfa8"
+    error: str = "#ff8080"
+    info: str = "#99ffe4"
 
     # Badges, selection, and prompt echo
-    on_accent: str = "#0b0f16"
-    selection: str = "#264063"
-    echo: str = "#1e2738"
+    on_accent: str = "#000000"
+    selection: str = "#333333"
+    echo: str = "#1c1c1c"
 
     def css_variables(self) -> dict[str, str]:
         """Export custom CSS variables not already covered by Textual's standard Theme slots."""
@@ -124,6 +128,7 @@ TOKENS: dict[str, StyleToken] = {
     "banner.hint.key": StyleToken(fg="warning", bold=True),
     "banner.hint": StyleToken(fg="muted"),
     "banner.noise": StyleToken(fg="faint"),
+    "banner.rule": StyleToken(fg="line_strong"),
     "banner.logo.0": StyleToken(fg="accent", bold=True),
     "banner.logo.1": StyleToken(fg="info", bold=True),
     "banner.logo.2": StyleToken(fg="accent_alt", bold=True),
@@ -147,11 +152,16 @@ TOKENS: dict[str, StyleToken] = {
     "status.fg": StyleToken(fg="fg"),
     # Live / spinner / preview
     "live.spinner": StyleToken(fg="accent", bold=True),
+    "live.spinner.activity": StyleToken(fg="fg"),
     "live.spinner.sep": StyleToken(fg="faint"),
     "live.spinner.elapsed": StyleToken(fg="muted"),
     "live.spinner.hint": StyleToken(fg="faint"),
     "live.steer": StyleToken(fg="accent_alt", bold=True),
     "live.queued": StyleToken(fg="muted"),
+    "live.preview": StyleToken(fg="muted"),
+    "live.preview.sep": StyleToken(fg="faint"),
+    "live.preview.hint": StyleToken(fg="faint"),
+    "live.preview.box": StyleToken(fg="info"),
     # Diff + preview
     "diff.meta": StyleToken(fg="fg", bold=True),
     "diff.add": StyleToken(fg="success"),
@@ -159,7 +169,7 @@ TOKENS: dict[str, StyleToken] = {
     "diff.hunk": StyleToken(fg="accent"),
     "diff.waiting": StyleToken(fg="warning", bold=True),
     "diff.box": StyleToken(fg="info"),
-    "diff.context": StyleToken(fg="warning"),
+    "diff.context": StyleToken(fg="muted"),
     # Thinking blocks
     "thinking.mark": StyleToken(fg="accent_alt", bold=True),
     "thinking.label": StyleToken(fg="muted", italic=True),
@@ -209,7 +219,8 @@ TOKENS: dict[str, StyleToken] = {
     "prompt.question": StyleToken(fg="muted"),
     "prompt.question.line": StyleToken(fg="accent", bold=True),
     "prompt.arrow": StyleToken(fg="faint"),
-    "prompt.echo": StyleToken(fg="fg", bg="echo", bold=True),
+    "prompt.echo.mark": StyleToken(fg="accent", bg="echo", bold=True),
+    "prompt.echo": StyleToken(fg="fg", bg="echo"),
     # Slash command output
     "help.title": StyleToken(fg="accent", bold=True),
     "help.command": StyleToken(fg="accent", bold=True),

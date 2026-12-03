@@ -31,6 +31,7 @@ _ROLE_VALUE = "banner.value"
 _ROLE_HINT_KEY = "banner.hint.key"
 _ROLE_HINT = "banner.hint"
 _ROLE_NOISE = "banner.noise"
+_ROLE_RULE = "banner.rule"
 _SEP = " │ "
 _SEP_WIDTH = 3
 
@@ -87,7 +88,7 @@ def build_banner(
     if base_url:
         rows.append([(_ROLE_LABEL, "base_url "), (_ROLE_VALUE, base_url)])
 
-    fragments: list[StyleAndText] = []
+    fragments: list[StyleAndText] = [("", "\n")]
     for index, row in enumerate(rows):
         if index < len(_BAO):
             role = _BAO_GRADIENT[index % len(_BAO_GRADIENT)]
@@ -98,7 +99,9 @@ def build_banner(
             fragments.append((_ROLE_NOISE, _SEP))
         fragments.extend(clip_fragments(row, content_width))
         fragments.append(("", "\n"))
-    fragments.append(("", "\n"))
+    rule_width = min(max(1, columns - 2 * gutter), 88)
+    fragments.append((_ROLE_RULE, "─" * rule_width))
+    fragments.append(("", "\n\n"))
 
     text = "".join(piece for _, piece in fragments)
     spans = tuple(Span(piece, role) for role, piece in fragments)
