@@ -11,7 +11,7 @@ from agent_code.model import MockProvider, ModelResponse, ModelStreamEvent, Tool
 from agent_code.output import OutputChunk
 from agent_code.runtime import RuntimeState
 from agent_code.session import Session
-from agent_code.tools import default_tools
+from agent_code.tools import Tool, ToolRegistry, default_tools
 from agent_code.ui.events import event_to_chunks
 from agent_code.wire import ContextCompacted, Line, PromptEcho, ToolCallCompleted, Wire
 
@@ -33,6 +33,20 @@ def _collecting_wire() -> tuple[Wire, _RecordingSink]:
 
 def _compaction_count(sink: _RecordingSink) -> int:
     return sum(isinstance(event, ContextCompacted) for event in sink.events)
+
+
+def _test_tools() -> ToolRegistry:
+    """Default tools plus a local ``echo`` helper used to drive tool-call loop tests."""
+    registry = default_tools()
+    registry.register(
+        Tool(
+            name="echo",
+            description="Return the input text (test helper).",
+            run=lambda args, ctx: str(args.get("text", "")),
+            is_read_only=True,
+        )
+    )
+    return registry
 
 
 def _padded_history(count: int, chars: int) -> list[dict[str, Any]]:
@@ -171,7 +185,7 @@ def test_loop_compacts_before_the_first_request_when_history_is_seeded(tmp_path:
     result = run_agent(
         "next request",
         provider,
-        default_tools(),
+        _test_tools(),
         RuntimeState(provider="mock"),
         cwd=tmp_path,
         session=session,
@@ -217,7 +231,7 @@ def test_shared_budget_recompacts_at_the_start_of_each_turn(tmp_path: Path) -> N
     run_agent(
         "turn one",
         provider,
-        default_tools(),
+        _test_tools(),
         state,
         cwd=tmp_path,
         session=session,
@@ -231,7 +245,7 @@ def test_shared_budget_recompacts_at_the_start_of_each_turn(tmp_path: Path) -> N
     run_agent(
         "turn two",
         provider,
-        default_tools(),
+        _test_tools(),
         state,
         cwd=tmp_path,
         session=session,
@@ -264,7 +278,7 @@ def test_loop_compacts_once_when_usage_crosses_the_threshold(tmp_path: Path) -> 
     result = run_agent(
         "next request",
         provider,
-        default_tools(),
+        _test_tools(),
         RuntimeState(provider="mock"),
         cwd=tmp_path,
         session=session,
@@ -308,7 +322,7 @@ def test_loop_without_usage_accumulates_heuristic_estimates(tmp_path: Path) -> N
     result = run_agent(
         "x" * 4000,
         provider,
-        default_tools(),
+        _test_tools(),
         RuntimeState(provider="mock"),
         cwd=tmp_path,
         wire=wire,
@@ -335,7 +349,7 @@ def test_loop_skips_compaction_when_no_safe_boundary_exists(tmp_path: Path) -> N
     result = run_agent(
         "x" * 4000,
         _NoUsageProvider(),
-        default_tools(),
+        _test_tools(),
         RuntimeState(provider="mock"),
         cwd=tmp_path,
         wire=wire,
@@ -400,7 +414,7 @@ def test_run_agent_has_no_step_cap_by_default_for_long_horizon_tasks(tmp_path: P
     result = run_agent(
         "run a 25-step task",
         provider,
-        default_tools(),
+        _test_tools(),
         RuntimeState(provider="mock"),
         cwd=tmp_path,
     )
@@ -449,7 +463,7 @@ def test_run_agent_stops_infinite_identical_tool_call_loops_and_keeps_roles_alte
     result = run_agent(
         "loop forever",
         provider,
-        default_tools(),
+        _test_tools(),
         RuntimeState(provider="mock"),
         cwd=tmp_path,
         session=session,
@@ -509,7 +523,7 @@ def test_run_agent_injects_promoted_steer_prompt_after_tool_batch(tmp_path: Path
     result = run_agent(
         "start plan A",
         provider,
-        default_tools(),
+        _test_tools(),
         state,
         cwd=tmp_path,
         session=session,
@@ -573,7 +587,7 @@ def test_run_agent_injects_promoted_steer_prompt_after_prose_step(tmp_path: Path
     result = run_agent(
         "explain x",
         provider,
-        default_tools(),
+        _test_tools(),
         state,
         cwd=tmp_path,
         wire=wire,
@@ -595,7 +609,7 @@ def test_run_agent_leaves_unpromoted_input_queue_for_next_turn(tmp_path: Path) -
     result = run_agent(
         "current turn task",
         _NoUsageProvider(),
-        default_tools(),
+        _test_tools(),
         state,
         cwd=tmp_path,
         wire=wire,

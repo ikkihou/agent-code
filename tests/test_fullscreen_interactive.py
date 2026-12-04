@@ -453,8 +453,8 @@ def test_consume_batch_commits_prose_before_the_tool_that_followed_it() -> None:
 
     second = sink.handle_batch(
         [
-            ToolCallStarted(call_id="1", name="git_status", args_preview="{}"),
-            ToolCallCompleted(call_id="1", name="git_status"),
+            ToolCallStarted(call_id="1", name="read_file", args_preview="{}"),
+            ToolCallCompleted(call_id="1", name="read_file"),
         ]
     )
     # Prose is committed at once, then the finished call becomes a foldable item.
@@ -462,7 +462,7 @@ def test_consume_batch_commits_prose_before_the_tool_that_followed_it() -> None:
     prose = second[0]
     assert isinstance(prose, OutputChunk)
     assert prose.text == "Let me check git first.\n\n"
-    assert second[1] == ToolCallItem(name="git_status", args_preview="{}", status="ok")
+    assert second[1] == ToolCallItem(name="read_file", args_preview="{}", status="ok")
 
     third = sink.handle_batch([TextDelta("Done. Nothing to report."), TurnEnded()])
     third_text = [item.text for item in third if isinstance(item, OutputChunk)]
@@ -556,8 +556,8 @@ def test_tool_fold_formatting() -> None:
     assert format_tool_fold([("bash", "declined")]) == "⊘ bash (declined)"
     assert format_tool_fold([("read_file", "skipped")]) == "⊘ read_file (skipped)"
     assert (
-        format_tool_fold([("bash", "ok"), ("bash", "ok"), ("git_diff", "error")])
-        == "✗ 3 tools: bash ×2, git_diff (error)"
+        format_tool_fold([("bash", "ok"), ("bash", "ok"), ("read_file", "error")])
+        == "✗ 3 tools: bash ×2, read_file (error)"
     )
     # Distinct names beyond the cap are elided, keeping the line terminal-width sized.
     elided = format_tool_fold([(f"t{index}", "ok") for index in range(9)])
@@ -809,7 +809,7 @@ def test_prompt_request_helpers_build_confirm_options() -> None:
     options_no, default_no = build_prompt_options(
         {"type": "confirm", "message": "Run?", "default": False}
     )
-    assert [key for key, _ in options_no] == ["y", "n", "a"]
+    assert [key for key, _ in options_no] == ["y", "n"]
     assert default_no == 1
 
     _, default_yes = build_prompt_options({"type": "confirm", "message": "Run?", "default": True})
@@ -997,7 +997,6 @@ def test_bottom_toolbar_mode_segment_tint_tracks_permission_mode() -> None:
 
     for mode, cls in [
         ("default", "mode.default"),
-        ("acceptEdits", "mode.edits"),
         ("plan", "mode.plan"),
         ("fullAccess", "mode.full"),
     ]:

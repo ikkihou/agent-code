@@ -17,14 +17,12 @@ from .textfit import (
 
 _MODE_LABELS: dict[str, str] = {
     "default": "default",
-    "acceptEdits": "accept edits",
     "plan": "plan",
     "fullAccess": "full access",
 }
 
 _MODE_TOKENS: dict[str, str] = {
     "default": "mode.default",
-    "acceptEdits": "mode.edits",
     "plan": "mode.plan",
     "fullAccess": "mode.full",
 }

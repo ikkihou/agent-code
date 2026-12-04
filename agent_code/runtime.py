@@ -15,7 +15,7 @@ PromptRequest = dict[str, Any]
 PromptFallback = Callable[[], Any]
 PromptAsker = Callable[[PromptRequest | PromptFallback], Any]
 
-PERMISSION_MODES: tuple[str, ...] = ("default", "acceptEdits", "plan", "fullAccess")
+PERMISSION_MODES: tuple[str, ...] = ("default", "plan", "fullAccess")
 
 
 @dataclass(frozen=True)

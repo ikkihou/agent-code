@@ -1,4 +1,4 @@
-"""Session task list tools: todo_write, todo_read."""
+"""Session task list tool: todo_write."""
 
 from __future__ import annotations
 
@@ -44,12 +44,6 @@ def todo_write(args: dict[str, Any], ctx: ToolContext) -> str:
     return "\n".join(lines)
 
 
-def todo_read(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Return the formatted current todo list."""
-    state = ctx.state
-    return format_todo_list(state.get_todos()) if state else "(no todos)"
-
-
 def tools() -> list[Tool]:
     """Return todo Tool definitions."""
     return [
@@ -89,12 +83,5 @@ def tools() -> list[Tool]:
                 "required": ["todos"],
             },
             is_read_only=False,
-        ),
-        Tool(
-            name="todo_read",
-            description="Read the current todo list.",
-            run=todo_read,
-            parameters={"type": "object", "properties": {}, "required": []},
-            is_read_only=True,
         ),
     ]

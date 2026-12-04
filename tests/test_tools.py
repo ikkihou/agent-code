@@ -10,17 +10,12 @@ from agent_code.model import ToolCall
 from agent_code.tools import ToolContext, ToolRegistry, default_tools
 
 EXPECTED_TOOLS = {
-    "echo",
-    "system_date",
     "read_file",
     "list_files",
     "glob",
     "grep",
-    "project_tree",
     "file_write",
     "file_edit",
-    "git_status",
-    "git_diff",
     "bash",
     "ask_user_question",
     "memory_write",
@@ -29,7 +24,6 @@ EXPECTED_TOOLS = {
     "cron_list",
     "cron_cancel",
     "todo_write",
-    "todo_read",
     "enter_plan_mode",
     "exit_plan_mode",
     "web_fetch",
@@ -55,16 +49,6 @@ def test_public_api_importable() -> None:
     from agent_code.tools import Tool, ToolFunc, ToolRegistry, default_tools  # noqa: F401
 
     assert Tool is not None
-
-
-def test_echo_tool_runs() -> None:
-    registry = default_tools()
-    result = registry.run(
-        ToolCall(id="1", name="echo", arguments={"text": "hi"}),
-        ToolContext(cwd=Path(".")),
-    )
-    assert not result.is_error
-    assert result.content == "hi"
 
 
 def test_tool_registry_run_unknown_tool() -> None:

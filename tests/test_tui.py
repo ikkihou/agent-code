@@ -130,8 +130,8 @@ def test_transcript_commits_prose_before_the_tool_that_followed_it() -> None:
 
     second = sink.handle_batch(
         [
-            ToolCallStarted(call_id="1", name="git_status", args_preview="{}"),
-            ToolCallCompleted(call_id="1", name="git_status"),
+            ToolCallStarted(call_id="1", name="read_file", args_preview="{}"),
+            ToolCallCompleted(call_id="1", name="read_file"),
         ]
     )
 
@@ -139,7 +139,7 @@ def test_transcript_commits_prose_before_the_tool_that_followed_it() -> None:
     prose = second[0]
     assert isinstance(prose, OutputChunk)
     assert prose.text == "Let me check.\n\n"
-    assert second[1] == ToolCallItem(name="git_status", args_preview="{}", status="ok")
+    assert second[1] == ToolCallItem(name="read_file", args_preview="{}", status="ok")
 
 
 # ---- headless app ----------------------------------------------------------
@@ -299,12 +299,12 @@ def test_app_shift_tab_cycles_permission_mode(tmp_path: Path) -> None:
             assert prompt.has_class("mode-default")
             await pilot.press("shift+tab")
             await pilot.pause()
-            assert app._state.permission_mode == "acceptEdits"
-            assert prompt.has_class("mode-edits")
-            await pilot.press("shift+tab")
-            await pilot.pause()
             assert app._state.permission_mode == "plan"
             assert prompt.has_class("mode-plan")
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            assert app._state.permission_mode == "fullAccess"
+            assert prompt.has_class("mode-full")
         app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
@@ -1076,10 +1076,10 @@ def test_completion_menu_renders_meta_and_respects_cursor_location(tmp_path: Pat
     asyncio.run(run())
 
 
-def test_pending_confirm_prompt_supports_single_key_y_n_and_always_allow(
+def test_pending_confirm_prompt_supports_single_key_y_n(
     tmp_path: Path,
 ) -> None:
-    """Confirm requests open OptionList, accept y/n/a or arrows+Enter, and swallow typing."""
+    """Confirm requests open OptionList, accept y/n or arrows+Enter, and swallow typing."""
     import queue
 
     async def run() -> None:
@@ -1104,11 +1104,10 @@ def test_pending_confirm_prompt_supports_single_key_y_n_and_always_allow(
             app._begin_prompt({"type": "confirm", "message": "Apply edit?", "default": False}, q2)
             await pilot.pause()
 
-            await pilot.press("a")
+            await pilot.press("n")
             await pilot.pause()
-            assert q2.get_nowait() is True
-            assert app._state.permission_mode == "acceptEdits"
-            assert app.query_one(PromptInput).has_class("mode-edits")
+            assert q2.get_nowait() is False
+            assert app._state.permission_mode == "default"
         app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
@@ -1681,9 +1680,16 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
                 step1_started.set()
                 release_step1.wait(timeout=5.0)
                 response = ModelResponse(
-                    tool_calls=[ToolCall(id="c1", name="echo", arguments={"text": "step1"})],
+                    tool_calls=[
+                        ToolCall(id="c1", name="glob", arguments={"pattern": "step1*"})
+                    ],
                     assistant_content=[
-                        {"type": "tool_use", "id": "c1", "name": "echo", "input": {"text": "step1"}}
+                        {
+                            "type": "tool_use",
+                            "id": "c1",
+                            "name": "glob",
+                            "input": {"pattern": "step1*"},
+                        }
                     ],
                 )
             else:
@@ -1840,12 +1846,12 @@ def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
 
             await pilot.press("shift+tab")
             await pilot.pause()
-            assert "accept edits" in str(prompt.border_title)
+            assert "plan mode" in str(prompt.border_title)
+            assert "Plan mode" in str(prompt.placeholder)
 
             await pilot.press("shift+tab")
             await pilot.pause()
-            assert "plan mode" in str(prompt.border_title)
-            assert "Plan mode" in str(prompt.placeholder)
+            assert "full access" in str(prompt.border_title)
 
             app._commit_item(ThinkingItem("deep thought", duration=0.45))
             app._commit_item(

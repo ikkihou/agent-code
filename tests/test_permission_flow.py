@@ -94,10 +94,10 @@ def test_execute_one_tool_call_bash_confirmation_sends_command_preview(tmp_path)
     state = RuntimeState(asker=lambda request: True)
     wire, events = _collecting_wire()
     block = execute_one_tool_call(
-        _call("bash", command="echo hi"), ToolContext(cwd=tmp_path), state, reg, wire
+        _call("bash", command="touch a.txt"), ToolContext(cwd=tmp_path), state, reg, wire
     )
     assert block["is_error"] is False
-    assert any(isinstance(e, CommandPreview) and e.command == "echo hi" for e in events)
+    assert any(isinstance(e, CommandPreview) and e.command == "touch a.txt" for e in events)
 
 
 def test_execute_one_tool_call_edit_confirmation_sends_diff_preview(tmp_path):
@@ -231,7 +231,7 @@ def test_execute_one_tool_call_edit_rejected_by_user(tmp_path):
 def test_execute_one_tool_call_bash_rejected_by_user(tmp_path):
     reg = _registry(_tool("bash"))
     state = RuntimeState(asker=lambda request: False)
-    block, _ = _run(_call("bash", command="echo hi"), ToolContext(cwd=tmp_path), state, reg)
+    block, _ = _run(_call("bash", command="touch a.txt"), ToolContext(cwd=tmp_path), state, reg)
     assert block["is_error"] is True
     assert "error: command rejected by user" in block["content"]
 
@@ -256,7 +256,7 @@ def test_execute_one_tool_call_ask_user_question_intercepted(tmp_path):
 def test_approve_plan_approves_and_switches_mode():
     state = RuntimeState(permission_mode="plan", asker=lambda request: True)
     assert approve_plan(state, "plan text") is True
-    assert state.permission_mode == "acceptEdits"
+    assert state.permission_mode == "default"
 
 
 def test_approve_plan_rejects_keeps_mode():
@@ -344,9 +344,9 @@ def test_execute_plan_boundary_calls_skips_other_tools(tmp_path):
     # Same-turn tools other than exit_plan_mode are skipped and get an error block
     assert blocks[0]["is_error"] is True
     assert "Skipped because exit_plan_mode" in blocks[0]["content"]
-    # exit_plan_mode itself runs; approval switches the mode to acceptEdits
+    # exit_plan_mode itself runs; approval switches the mode back to default
     assert blocks[1]["content"] == "approved"
-    assert state.permission_mode == "acceptEdits"
+    assert state.permission_mode == "default"
 
 
 def test_execute_one_tool_call_short_circuits_when_abort_event_is_set(tmp_path):
@@ -369,7 +369,7 @@ def test_execute_one_tool_call_short_circuits_when_abort_event_is_set(tmp_path):
     ctx = ToolContext(cwd=tmp_path, state=state)
     wire, events = _collecting_wire()
 
-    b1 = execute_one_tool_call(_call("bash", command="echo 1"), ctx, state, reg, wire)
+    b1 = execute_one_tool_call(_call("bash", command="touch 1"), ctx, state, reg, wire)
     b2 = execute_one_tool_call(
         _call("file_write", file_path="a.txt", content="hi"), ctx, state, reg, wire
     )

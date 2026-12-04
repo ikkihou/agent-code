@@ -28,6 +28,19 @@ uv run agent-code -c                   # resume latest session
 uv run agent-code --provider mock "hi" # no API key needed
 ```
 
+**Windows note**: `just check` needs an `sh` shell and fails with
+`just could not find the shell 'sh'`. On Windows, run the gate's steps individually
+instead:
+
+```sh
+uv run ruff check agent_code tests
+uv run pyright
+uv run ty check
+uv run pytest
+```
+
+All four must pass before finishing a change.
+
 Auth comes from `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` (env, or the `env` block
 of `~/.claude/settings.json`). The default `--provider anthropic` targets
 `https://api.deepseek.com/anthropic`; override with `--base-url`. Python 3.14 is pinned
@@ -60,7 +73,7 @@ Data flow: `cli.py` → `run_agent()` (`agent.py`) → `tool_execution.py` →
   preflight → ask confirmation → `tools.run()` → PostToolUse hooks. `ask_user_question`
   is answered by the frontend; `exit_plan_mode` is approved before it runs.
 - **Permissions** (`permissions.py`): `decide_permission()` returns allow / ask / deny.
-  Modes cycle default → acceptEdits → plan (shift+tab in the REPL). Plan mode is a hard
+  Modes cycle default → plan → fullAccess (shift+tab in the REPL). Plan mode is a hard
   read-only constraint; `exit_plan_mode` is a turn boundary. Edit safety (cwd
   confinement, read-before-edit, mtime check, diff) lives in `_edit_preflight()` and
   `fs_safety.py`.

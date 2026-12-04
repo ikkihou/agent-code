@@ -20,21 +20,18 @@ from .render import render_status
 
 _MODE_CLASSES: dict[str, str] = {
     "default": "mode-default",
-    "acceptEdits": "mode-edits",
     "plan": "mode-plan",
     "fullAccess": "mode-full",
 }
 
 _MODE_TITLES: dict[str, str] = {
     "default": " prompt · default",
-    "acceptEdits": " prompt · accept edits",
     "plan": " prompt · plan mode",
     "fullAccess": " prompt · full access",
 }
 
 _MODE_PLACEHOLDERS: dict[str, str] = {
     "default": "Ask anything · @file to mention · / for commands",
-    "acceptEdits": "Auto-accepting edits · @file to mention · / for commands",
     "plan": "Plan mode (read-only exploration) · describe what to architect...",
     "fullAccess": "Full access (auto-approving tools) · @file to mention · / for commands",
 }

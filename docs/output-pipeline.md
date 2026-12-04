@@ -244,12 +244,11 @@ permission mode；焦点在输入框时显示终端硬件光标，供 macOS 输�
    命令 / plan 面板）放进 `LiveArea.pending_preview`，并临时关闭 `turn_active`，避免
    spinner 和预览抢空间；
 2. 把问题标题放进 `QuestionLine`（`prompt_for_request`）；
-3. 把选项放进 `OptionList`（confirm: `y/n/a`；choice: 数字 + `0` skip）；
-4. 按键处理：上下/j/k 移动，Enter 确认，`y/n/a` 直接选，choice 支持数字，Esc/0 skip。
+3. 把选项放进 `OptionList`（confirm: `y/n`；choice: 数字 + `0` skip）；
+4. 按键处理：上下/j/k 移动，Enter 确认，`y/n` 直接选，choice 支持数字，Esc/0 skip。
 
 `_resolve_prompt` 把答案放回 worker 的队列；`_finish_prompt` 恢复 `turn_active`、清空
-preview、把回答提交成 `? question → answer` 的 `OutputChunk`。confirm 选 `a` 时还会把
-permission mode 切到 `acceptEdits`。**提问期间不写 stdout**：Textual 的输入焦点和
+preview、把回答提交成 `? question → answer` 的 `OutputChunk`。**提问期间不写 stdout**：Textual 的输入焦点和
 渲染都由 app 管理，任何绕过 widget 的终端写入都可能和输入处理竞争。
 
 **slash 与 cron**：`_route_slash_command` 直接 `dispatch_slash`，结果用

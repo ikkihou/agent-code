@@ -86,12 +86,6 @@ Screen:inline {
     border-title-color: $accent;
 }
 
-#prompt.mode-edits,
-#prompt.mode-edits:focus {
-    border: round $success;
-    border-title-color: $success;
-}
-
 #prompt.mode-plan,
 #prompt.mode-plan:focus {
     border: round $warning;

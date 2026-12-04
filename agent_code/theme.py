@@ -134,7 +134,6 @@ TOKENS: dict[str, StyleToken] = {
     "banner.logo.2": StyleToken(fg="accent_alt", bold=True),
     # Status bar
     "status.mode.default": StyleToken(fg="on_accent", bg="accent", bold=True),
-    "status.mode.edits": StyleToken(fg="on_accent", bg="success", bold=True),
     "status.mode.plan": StyleToken(fg="on_accent", bg="warning", bold=True),
     "status.mode.full": StyleToken(fg="on_accent", bg="error", bold=True),
     "status.branch.dirty": StyleToken(fg="warning", bold=True),

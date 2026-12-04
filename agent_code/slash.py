@@ -368,7 +368,7 @@ def default_slash_registry() -> SlashRegistry:
     registry.register("context", "show session, model and context usage", _cmd_context)
     registry.register(
         "permissions",
-        "show the permission mode (default/acceptEdits/plan)",
+        "show the permission mode (default/plan/fullAccess)",
         _cmd_permissions,
     )
     registry.register("sessions", "list all session records under the current path", _cmd_sessions)

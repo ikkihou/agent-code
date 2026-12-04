@@ -210,12 +210,12 @@ Aider 是唯一**没有权限审批系统**的：所有编辑直接落盘，靠 
 
 ## 5. 对 agent-code 的借鉴建议
 
-本项目现状（`agent_code/permissions.py`，157 行）：`decide_permission()` 按 `_DANGEROUS_PATTERNS`（bash 正则黑名单）→ `_ASK_TOOLS`（ask_user、web_*）→ `_READONLY_TOOLS` 白名单 → plan 模式只读硬约束 → `_LOW_RISK_WRITES` → 其余 ask 的顺序做**纯工具级判定**；bash 只有一刀切的危险模式 deny，没有 allow 侧细粒度。
+本项目现状（`agent_code/permissions.py` + `agent_code/command_safety.py`）：`decide_permission()` 先按 `_DANGEROUS_PATTERNS`（bash 正则黑名单）deny，再按 `_ASK_TOOLS` → `_READONLY_TOOLS` 白名单 → plan 模式只读硬约束 → `_LOW_RISK_WRITES` → 其余 ask 的顺序判定。`bash` 已引入 allow 侧细粒度：`is_read_only_command()` 按 `&& || ; |` 拆分子命令，全部命中只读白名单（`git status/diff/log/...`、`ls/cat/grep/find/sort/...`）才免审批；重定向、命令替换、子 shell、后台执行、环境变量赋值一律回落 ask。plan 模式同样只放行这些只读命令。
 
 对照业界实践，按投入产出排序：
 
 1. **决策统一为 allow/ask/deny + "命中即止"链**（已基本符合；确认黑名单永远优先于白名单/模式即可，与业界 deny-first 一致）。
-2. **bash 规则升级为前缀 allowlist + 复合命令拆分**：引入 `Bash(npm run *)` 式规则；判定前按 `&& || ; |` 拆分子命令，全部命中 allow（或属只读白名单）才免审批；剥离 `timeout/time/nohup` 等常见 wrapper。deny 侧保持"穿透赋值前缀"的宽匹配。
+2. **bash 规则升级为前缀 allowlist + 复合命令拆分**（部分已落地：`command_safety.is_read_only_command()` 已按 `&& || ; |` 拆分子命令并内置只读命令白名单；尚未做用户可配置的 `Bash(npm run *)` 规则与 `timeout/time/nohup` 等 wrapper 剥离）。
 3. **裸名 deny 移除工具**：deny 整个工具时直接从模型工具列表剔除（同时省上下文），等价于 Claude Code/Gemini CLI 行为。
 4. **审批记忆分级持久化**：bash/域名"不再询问"按仓库写 `.agent/settings.local.json`（可入/不入 git 由用户定），文件编辑批准仅会话级；复合命令批准时按子命令拆开记忆。
 5. **网络与 `.env` 类敏感文件管控**：`web_fetch` 按域名 ask/allow；默认 deny 读 `.env`、`.git/`、密钥类路径（read 级 deny + bash 侧 `cat .env` 也要拦——Claude Code 特意说明单靠 Read deny 拦不住 `grep -r`，bash 侧需要联动）。

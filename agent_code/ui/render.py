@@ -17,7 +17,6 @@ SPINNER_STYLE = style("live.spinner")
 
 _STATUS_COLORS: dict[str, str] = {
     "mode.default": style("status.mode.default"),
-    "mode.edits": style("status.mode.edits"),
     "mode.plan": style("status.mode.plan"),
     "mode.full": style("status.mode.full"),
     "seg.branch.dirty": style("status.branch.dirty"),

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .command_safety import is_read_only_command
+
 
 @dataclass
 class PermissionRequest:
@@ -47,14 +49,8 @@ _READONLY_TOOLS: frozenset[str] = frozenset(
         "list_files",
         "glob",
         "grep",
-        "project_tree",
-        "git_status",
-        "git_diff",
-        "system_date",
-        "echo",
         "memory_recall",
         "cron_list",
-        "todo_read",
     }
 )
 
@@ -63,7 +59,6 @@ _PLAN_ALLOWED_WRITES: frozenset[str] = frozenset(
         "enter_plan_mode",
         "exit_plan_mode",
         "todo_write",
-        "todo_read",
     }
 )
 
@@ -95,8 +90,15 @@ def _find_dangerous_command_reason(command: str) -> str | None:
     return None
 
 
+def _bash_is_read_only(args: dict[str, Any]) -> bool:
+    """True when a foreground ``bash`` call is confidently read-only."""
+    if bool(args.get("background", False)):
+        return False
+    return is_read_only_command(str(args.get("command", "")))
+
+
 def decide_permission(request: PermissionRequest) -> PermissionDecision:
-    """Evaluate a tool call against the active permission mode (default/acceptEdits/plan/fullAccess)."""
+    """Evaluate a tool call against the active permission mode (default/plan/fullAccess)."""
     tool_name = request.tool_name
     mode = request.mode
 
@@ -108,23 +110,22 @@ def decide_permission(request: PermissionRequest) -> PermissionDecision:
     if tool_name in _ASK_TOOLS:
         return PermissionDecision("ask")
 
+    if tool_name == "bash":
+        danger_reason = _find_dangerous_command_reason(str(request.args.get("command", "")))
+        if danger_reason:
+            return PermissionDecision("deny", f"Dangerous command blocked: {danger_reason}")
+
+    read_only_bash = tool_name == "bash" and _bash_is_read_only(request.args)
+
     if mode == "plan":
-        if tool_name in _READONLY_TOOLS or tool_name in _PLAN_ALLOWED_WRITES:
+        if tool_name in _READONLY_TOOLS or tool_name in _PLAN_ALLOWED_WRITES or read_only_bash:
             return PermissionDecision("allow")
         return PermissionDecision(
             "deny",
             f"plan mode: {tool_name} is not allowed. Only read-only tools can run in plan mode.",
         )
 
-    if tool_name in _READONLY_TOOLS:
-        return PermissionDecision("allow")
-
-    if tool_name == "bash":
-        danger_reason = _find_dangerous_command_reason(str(request.args.get("command", "")))
-        if danger_reason:
-            return PermissionDecision("deny", f"Dangerous command blocked: {danger_reason}")
-
-    if mode == "acceptEdits" and tool_name in ("file_write", "file_edit"):
+    if tool_name in _READONLY_TOOLS or read_only_bash:
         return PermissionDecision("allow")
 
     if tool_name in _LOW_RISK_WRITES:

@@ -50,7 +50,6 @@ def build_prompt_options(request: PromptRequest) -> tuple[list[tuple[str, str]],
     options = [
         ("y", "Yes"),
         ("n", "No"),
-        ("a", "Yes, and auto-accept edits"),
     ]
     default_index = 0 if bool(request.get("default", False)) else 1
     return options, default_index
@@ -157,7 +156,7 @@ class ApprovalController:
         self._menu.border_title = (
             "󰘨 choose option · ↑↓/󰌑 select · esc cancel"
             if request.get("type") == "choice"
-            else "󰒃 approval required · y/n/a or ↑↓/󰌑"
+            else "󰒃 approval required · y/n or ↑↓/󰌑"
         )
         self._menu.display = True
         self._question_line.update(
@@ -196,10 +195,6 @@ class ApprovalController:
         elif option_index == 0:
             result_queue.put(True)
             answer = "yes"
-        elif option_index == 2:
-            self._state.set_permission_mode("acceptEdits")
-            result_queue.put(True)
-            answer = "yes (accept edits)"
         else:
             result_queue.put(False)
             answer = "no"

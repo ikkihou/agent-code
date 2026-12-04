@@ -82,7 +82,7 @@
 - hooks 可 block：PreToolUse exit code 2 = block；JSON `permissionDecision: "deny"` = block；UserPromptSubmit/Stop hook 也可 block。fail-open（hook 失败/超时 = allow）。
 - 无 OS 级 sandbox，安全靠审批 + hooks。
 
-**agent-code**：default / acceptEdits / plan / fullAccess 四种模式，但确认只有二元的"确认/拒绝"。hooks 事件只有 PreToolUse / PostToolUse / Stop。
+**agent-code**：default / plan / fullAccess 三种模式，但确认只有二元的"确认/拒绝"。hooks 事件只有 PreToolUse / PostToolUse / Stop。
 
 **改进**："本次会话记住"（session 级 allow 集合）和"拒绝并给模型反馈"（拒绝文案作为 error block 返回）两个选项实现成本低、体验提升明显。hooks 可补充 PostToolUseFailure / PreCompact / SessionStart / Notification 等事件。
 

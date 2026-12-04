@@ -1,21 +1,10 @@
-"""Utility and user-interaction tools: echo, system_date, ask_user_question."""
+"""User-interaction tool: ask_user_question."""
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from .core import Tool, ToolContext
-
-
-def echo(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Return ``text`` verbatim."""
-    return str(args.get("text", ""))
-
-
-def system_date(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Return the current local date, time, and timezone."""
-    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
 def _ask_user_question(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -31,23 +20,6 @@ def _ask_user_question(args: dict[str, Any], ctx: ToolContext) -> str:
 def tools() -> list[Tool]:
     """Return utility Tool definitions."""
     return [
-        Tool(
-            name="echo",
-            description="Return the input text.",
-            run=echo,
-            is_read_only=True,
-            parameters={
-                "type": "object",
-                "properties": {"text": {"type": "string"}},
-                "required": ["text"],
-            },
-        ),
-        Tool(
-            name="system_date",
-            description="Return the current system date and time.",
-            run=system_date,
-            is_read_only=True,
-        ),
         Tool(
             name="ask_user_question",
             description=(

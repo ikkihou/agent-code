@@ -117,12 +117,12 @@ def test_preferences_roundtrip_across_resume(tmp_path: Path) -> None:
 def test_preferences_latest_record_wins_and_skips_unchanged(tmp_path: Path) -> None:
     session = Session.create(tmp_path)
     session.save_preferences(permission_mode="default", model="a")
-    session.save_preferences(permission_mode="acceptEdits", model="b")
-    session.save_preferences(permission_mode="acceptEdits", model="b")
+    session.save_preferences(permission_mode="plan", model="b")
+    session.save_preferences(permission_mode="plan", model="b")
 
     lines = session.file_path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
-    assert session.preferences == {"permission_mode": "acceptEdits", "model": "b"}
+    assert session.preferences == {"permission_mode": "plan", "model": "b"}
     assert session.history == []
 
 
@@ -237,9 +237,9 @@ def test_session_concurrent_message_and_preference_writes_do_not_corrupt_jsonl(
 
     def write_prefs() -> None:
         try:
-            modes = ("default", "acceptEdits", "plan", "fullAccess")
+            modes = ("default", "plan", "fullAccess")
             for i in range(40):
-                session.save_preferences(permission_mode=modes[i % 4], model=f"model-{i}")
+                session.save_preferences(permission_mode=modes[i % 3], model=f"model-{i}")
                 _ = session.history
         except Exception as exc:  # pragma: no cover
             errors.append(exc)
@@ -254,4 +254,4 @@ def test_session_concurrent_message_and_preference_writes_do_not_corrupt_jsonl(
     assert not errors
     assert len(session.history) == 40
     assert len(session.transcript_items) == 40
-    assert session.preferences == {"permission_mode": "fullAccess", "model": "model-39"}
+    assert session.preferences == {"permission_mode": "default", "model": "model-39"}
