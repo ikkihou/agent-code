@@ -16,18 +16,17 @@ from .agent import build_system_prompt, run_agent
 from .approval import render_diff
 from .context import ContextBudget, estimate_messages_tokens, resolve_window
 from .model import create_provider
-from .output import OutputChunk, TranscriptItem
+from .output import OutputChunk, TranscriptItem, chunk_to_text
 from .runtime import PERMISSION_MODES, RuntimeState
 from .scheduler import CronScheduler
 from .session import Session, format_sessions_table
 from .slash import SlashContext, SlashRegistry, default_slash_registry, dispatch_slash
 from .tools import default_tools
 from .ui.app import run_interactive_shell
-from .ui.banner import build_banner
-from .ui.blocks import BLOCK_GUTTER
-from .ui.events import render_user_prompt
-from .ui.render import chunk_to_text
-from .ui.transcript import TranscriptSink
+from .ui.chrome.banner import build_banner
+from .ui.transcript.block_log import BLOCK_GUTTER
+from .ui.transcript.events import render_user_prompt
+from .ui.transcript.sink import TranscriptSink
 from .wire import (
     CommandPreview,
     ContextCompacted,
@@ -46,7 +45,7 @@ from .wire import (
 console = Console()
 app = typer.Typer(add_completion=False)
 
-DEFAULT_MODEL = "deepseek-flash"
+DEFAULT_MODEL = "workbuddy/auto"
 DEFAULT_PERMISSION_MODE = "default"
 
 
@@ -281,7 +280,7 @@ def main_command(
     permission_mode: str | None = typer.Option(
         None,
         "--permission-mode",
-        help="Permission mode: default, acceptEdits, plan, fullAccess",
+        help="Permission mode: default, plan, fullAccess",
     ),
     resume: str | None = typer.Option(None, "--resume", help="resume the given session id"),
     continue_: bool = typer.Option(

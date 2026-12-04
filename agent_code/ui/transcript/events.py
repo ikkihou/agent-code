@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 
-from ..approval import render_diff
-from ..output import OutputChunk, Span
-from ..wire import (
+from ...approval import diff_line_role, render_diff
+from ...output import OutputChunk, Span
+from ...wire import (
     CommandPreview,
     ContextCompacted,
     DiffPreview,
@@ -15,7 +15,6 @@ from ..wire import (
     ToolCallCompleted,
     WireEvent,
 )
-from .render import diff_line_role
 
 _TOOL_MARKS: dict[str, str] = {"ok": "✓", "error": "✗", "declined": "⊘", "skipped": "⊘"}
 _MAX_FOLD_NAMES = 6
@@ -174,7 +173,6 @@ def render_user_prompt(text: str) -> OutputChunk:
         return OutputChunk("")
     lines = normalized.splitlines()
 
-    # (plain text, spans covering that text) per visual row, including the two pad rows.
     rows: list[tuple[str, tuple[Span, ...]]] = [(" ", (Span(" ", "prompt.echo"),))]
     for index, line in enumerate(lines):
         if index == 0:

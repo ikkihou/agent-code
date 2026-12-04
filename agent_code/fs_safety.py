@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import locale
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,19 +57,6 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset(
         ".ruff_cache",
     }
 )
-
-
-def decode_subprocess_output(data: bytes | None, *, encodings: list[str] | None = None) -> str:
-    """Decode subprocess bytes trying UTF-8 first, then system locale encoding."""
-    if not data:
-        return ""
-    candidates = encodings or ["utf-8", locale.getpreferredencoding(False)]
-    for encoding in dict.fromkeys(candidates):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
 
 
 def read_text_file(

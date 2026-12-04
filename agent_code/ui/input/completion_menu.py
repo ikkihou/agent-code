@@ -1,21 +1,18 @@
-"""Autocomplete source and UI menu controller for the Textual prompt."""
+"""Autocomplete popup menu controller for the Textual prompt."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rich.text import Text
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
-from ..session import format_session_label, list_sessions
-from ..slash import SlashRegistry
-from ..theme import style
-from .completer import FileMentionCompleter, SlashCompleter, Suggestion
+from ...theme import style
+from .completer import CompletionSource, Suggestion
 
 if TYPE_CHECKING:
-    from .widgets import PromptInput
+    from .prompt import PromptInput
 
 
 def format_suggestion_option(suggestion: Suggestion, pad_width: int) -> Text:
@@ -27,49 +24,6 @@ def format_suggestion_option(suggestion: Suggestion, pad_width: int) -> Text:
         label.append(" " * gap)
         label.append(suggestion.meta, style=style("completion.meta"))
     return label
-
-
-class CompletionSource:
-    """Combines slash command and ``@file`` mention completers for a line of input."""
-
-    def __init__(self, registry: SlashRegistry | None = None, cwd: Path | None = None) -> None:
-        self._cwd = cwd
-        self._slash = SlashCompleter(registry)
-        self._mention = FileMentionCompleter(cwd) if cwd is not None else None
-
-    def _resume_suggestions(self, prefix: str) -> list[Suggestion]:
-        """Return session ID completion suggestions for ``/resume <prefix>``."""
-        if self._cwd is None:
-            return []
-        needle = prefix.casefold()
-        hits: list[Suggestion] = []
-        for summary in list_sessions(self._cwd):
-            if summary.session_id.casefold().startswith(needle):
-                hits.append(
-                    Suggestion(
-                        insert=f"/resume {summary.session_id}",
-                        display=summary.session_id,
-                        meta=format_session_label(summary),
-                    )
-                )
-        return hits
-
-    def suggestions(self, line: str) -> tuple[list[Suggestion], int]:
-        """Return ``(suggestions, replace_len)`` for the active word at the end of ``line``."""
-        if line.startswith("/") and not any(ch.isspace() for ch in line):
-            return list(self._slash.suggestions(line)), len(line)
-        if line.startswith("/resume "):
-            arg = line[len("/resume ") :]
-            if not any(ch.isspace() for ch in arg):
-                resume_hits = self._resume_suggestions(arg)
-                if resume_hits:
-                    return resume_hits, len(line)
-        if self._mention is not None:
-            mentions = list(self._mention.suggestions(line))
-            if mentions:
-                index = line.rfind("@")
-                return mentions, len(line) - index
-        return [], 0
 
 
 class CompletionController:

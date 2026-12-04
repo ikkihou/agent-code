@@ -17,28 +17,27 @@ from textual.geometry import Offset
 from textual.selection import Selection
 from textual.widgets import OptionList
 
-from agent_code.output import OutputChunk, TranscriptItem
+from agent_code.output import OutputChunk, TranscriptItem, chunk_to_text
 from agent_code.runtime import RuntimeState
 from agent_code.slash import SlashContext, default_slash_registry
 from agent_code.ui.app import AgentApp
-from agent_code.ui.blocks import (
-    BLOCK_GUTTER,
-    BlockLog,
+from agent_code.ui.chrome.status import render_status
+from agent_code.ui.input.completer import CompletionSource
+from agent_code.ui.input.prompt import PromptInput
+from agent_code.ui.transcript.block_log import BLOCK_GUTTER, BlockLog
+from agent_code.ui.transcript.blocks import (
     StepBlock,
     TextBlock,
     ThinkingBlock,
     ToolCallBlock,
 )
-from agent_code.ui.completion import CompletionSource
-from agent_code.ui.events import render_user_prompt
-from agent_code.ui.render import chunk_to_text, render_status
-from agent_code.ui.transcript import (
+from agent_code.ui.transcript.events import render_user_prompt
+from agent_code.ui.transcript.sink import (
     ThinkingItem,
     ToolCallItem,
     TranscriptSink,
     format_step_title,
 )
-from agent_code.ui.widgets import PromptInput
 from agent_code.wire import (
     TextDelta,
     ToolCallCompleted,
@@ -1149,9 +1148,8 @@ def test_pending_choice_prompt_supports_arrow_navigation_and_enter(tmp_path: Pat
 
 def test_render_live_colors_diff_preview_lines() -> None:
     """Diff lines in LiveArea.pending_preview get green/red/cyan styles instead of flat amber."""
-    from agent_code.ui.live import LiveArea
-    from agent_code.ui.render import render_live
     from agent_code.ui.theme import PALETTE
+    from agent_code.ui.transcript.live import LiveArea, render_live
 
     live = LiveArea()
     live.pending_preview = [
@@ -1253,7 +1251,7 @@ def test_block_log_streams_open_paragraph_in_place_and_keeps_live_clean(
     tmp_path: Path,
 ) -> None:
     """TextDelta streams in-place into BlockLog while LivePanel only shows spinner/preview."""
-    from agent_code.ui.widgets import LivePanel
+    from agent_code.ui.chrome.panels import LivePanel
 
     async def run() -> None:
         persisted: list[TranscriptItem] = []
@@ -1604,7 +1602,7 @@ def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> N
 def test_busy_submit_queues_in_live_panel_and_ctrl_j_promotes_to_steer(tmp_path: Path) -> None:
     """Submitting a prompt while busy displays it in LivePanel as queued (not yet in BlockLog),
     and pressing Ctrl+J promotes it to steering without inserting a newline in PromptInput."""
-    from agent_code.ui.widgets import LivePanel
+    from agent_code.ui.chrome.panels import LivePanel
 
     async def run() -> None:
         app = _make_app(tmp_path)
@@ -1655,7 +1653,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
     from agent_code.agent import run_agent
     from agent_code.model import ModelResponse, ModelStreamEvent, ToolCall
     from agent_code.tools import default_tools
-    from agent_code.ui.widgets import LivePanel
+    from agent_code.ui.chrome.panels import LivePanel
     from agent_code.wire import Wire
 
     step1_started = threading.Event()
@@ -1761,8 +1759,8 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
     """Expanded tool calls format bash commands with '$ ' and dict args as key: value lines."""
     import json
 
-    from agent_code.ui.blocks import _format_tool_detail
     from agent_code.ui.theme import PALETTE
+    from agent_code.ui.transcript.blocks import _format_tool_detail
 
     bash_detail = _format_tool_detail(
         ToolCallItem(
@@ -1796,9 +1794,8 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
 
 def test_render_live_styles_spinner_segments_and_approval_headers() -> None:
     """Spinner lines separate activity, elapsed time, and interrupt hint styles."""
-    from agent_code.ui.live import LiveArea
-    from agent_code.ui.render import render_live
     from agent_code.ui.theme import PALETTE
+    from agent_code.ui.transcript.live import LiveArea, render_live
 
     live = LiveArea()
     live.turn_active = True
@@ -1882,7 +1879,7 @@ def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
 
 def test_should_coalesce_stream_render_keeps_short_paragraphs_live() -> None:
     """Short paragraphs re-render on every delta; long ones only every growth step."""
-    from agent_code.ui.blocks import (
+    from agent_code.ui.transcript.block_log import (
         STREAM_COALESCE_GROWTH_CHARS,
         STREAM_COALESCE_MIN_CHARS,
         should_coalesce_stream_render,
@@ -1904,7 +1901,7 @@ def test_should_coalesce_stream_render_keeps_short_paragraphs_live() -> None:
 
 def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path: Path) -> None:
     """A long open paragraph skips intermediate re-renders, yet the committed block is complete."""
-    from agent_code.ui.blocks import STREAM_COALESCE_MIN_CHARS
+    from agent_code.ui.transcript.block_log import STREAM_COALESCE_MIN_CHARS
 
     async def run() -> None:
         app = _make_app(tmp_path)

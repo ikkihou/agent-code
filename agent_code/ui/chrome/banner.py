@@ -7,8 +7,8 @@ from pathlib import Path
 
 from rich.cells import cell_len
 
-from .. import __version__
-from ..output import OutputChunk, Span, StyleAndText
+from ... import __version__
+from ...output import OutputChunk, Span, StyleAndText
 from .textfit import clip_fragments, display_path, middle_truncate
 
 _BAO: tuple[str, ...] = (

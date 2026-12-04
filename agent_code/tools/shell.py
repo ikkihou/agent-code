@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..bash_runner import run_sync
-from ..bg_manager import start_background
+from ..shell_runner import run_sync, start_background
 from .core import Tool, ToolContext
 
 

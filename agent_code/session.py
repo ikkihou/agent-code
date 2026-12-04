@@ -384,7 +384,7 @@ class Session:
             items = self.transcript_items
             if items:
                 return items
-            from .ui.events import render_user_prompt
+            from .ui.transcript.events import render_user_prompt
 
             synthesized: list[TranscriptItem] = []
             for msg in self.history:

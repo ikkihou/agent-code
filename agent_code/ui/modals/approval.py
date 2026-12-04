@@ -1,4 +1,4 @@
-"""Prompt request formatting and modal approval/choice controller for the REPL."""
+"""Approval and single-choice modal prompt formatting and controller for the REPL."""
 
 from __future__ import annotations
 
@@ -11,11 +11,11 @@ from rich.text import Text
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
-from ..output import OutputChunk, Span
-from ..runtime import PromptRequest, RuntimeState
-from ..theme import style
-from .live import LiveArea, cap_preview_lines
-from .widgets import QuestionLine
+from ...output import OutputChunk, Span
+from ...runtime import PromptRequest, RuntimeState
+from ...theme import style
+from ..chrome.panels import QuestionLine
+from ..transcript.live import LiveArea, cap_preview_lines
 
 
 def format_prompt_preview(request: PromptRequest) -> str:
@@ -84,7 +84,6 @@ def format_prompt_answer(request: PromptRequest, answer: str) -> OutputChunk:
         answer_role = "prompt.answer"
     text = f"{question} → {answer}\n"
     spans = (
-        # Span("? ", "prompt.question.mark"),
         Span(question, "prompt.question"),
         Span(" → ", "prompt.arrow"),
         Span(answer, answer_role),

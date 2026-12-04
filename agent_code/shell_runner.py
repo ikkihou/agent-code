@@ -1,15 +1,19 @@
-"""Synchronous shell command execution in an isolated minimal environment."""
+"""Synchronous and background shell command execution in an isolated minimal environment."""
 
 from __future__ import annotations
 
+import locale
 import os
 import signal as signal_mod
 import subprocess
+import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from .fs_safety import decode_subprocess_output, truncate_output
+from .fs_safety import truncate_output
 from .model import CancellationSignal
 
 MINIMAL_ENV: dict[str, str] = {
@@ -32,6 +36,19 @@ class SubprocessOutcome:
     stderr: bytes
     timed_out: bool = False
     aborted: bool = False
+
+
+def decode_subprocess_output(data: bytes | None, *, encodings: list[str] | None = None) -> str:
+    """Decode subprocess bytes trying UTF-8 first, then system locale encoding."""
+    if not data:
+        return ""
+    candidates = encodings or ["utf-8", locale.getpreferredencoding(False)]
+    for encoding in dict.fromkeys(candidates):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
 
 
 def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
@@ -162,3 +179,45 @@ def run_sync(
     if outcome.returncode != 0:
         return f"exit code {outcome.returncode}\n{truncated}"
     return truncated if truncated else "(no output)"
+
+
+def start_background(command: str, cwd: Path) -> dict[str, Any]:
+    """Spawn ``command`` in the background and stream stdout/stderr to ``.bg/`` files."""
+    bg_id = f"bg-{uuid.uuid4().hex[:8]}"
+    bg_dir = cwd / ".bg"
+    bg_dir.mkdir(parents=True, exist_ok=True)
+    out_path = bg_dir / f"{bg_id}.out"
+    err_path = bg_dir / f"{bg_id}.err"
+
+    out_f = open(out_path, "w", encoding="utf-8", errors="replace")
+    err_f = open(err_path, "w", encoding="utf-8", errors="replace")
+
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        cwd=str(cwd),
+        env=MINIMAL_ENV,
+        stdin=subprocess.DEVNULL,
+        stdout=out_f,
+        stderr=err_f,
+    )
+
+    def wait_and_close() -> None:
+        proc.wait()
+        out_f.close()
+        err_f.close()
+
+    threading.Thread(target=wait_and_close, daemon=True).start()
+
+    return {
+        "background_id": bg_id,
+        "output_file": str(out_path.relative_to(cwd)),
+        "stderr_file": str(err_path.relative_to(cwd)),
+        "pid": proc.pid,
+        "message": (
+            f"Started in background with ID: {bg_id}. "
+            f"Output: .bg/{bg_id}.out, Stderr: .bg/{bg_id}.err. "
+            f'Use bash("cat .bg/{bg_id}.out") to check output, '
+            f'bash("kill {proc.pid}") to stop.'
+        ),
+    }

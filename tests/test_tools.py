@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_code.fs_safety import decode_subprocess_output
 from agent_code.model import ToolCall
+from agent_code.shell_runner import decode_subprocess_output
 from agent_code.tools import ToolContext, ToolRegistry, default_tools
 
 EXPECTED_TOOLS = {
@@ -62,16 +62,14 @@ def test_tool_registry_run_unknown_tool() -> None:
 
 
 def test_imports_have_no_circular_dependency() -> None:
-    # The cron_tools -> tools direction must load first; if the tools package imported
-    # cron_tools at import time this would fail.
     import agent_code.agent
     import agent_code.cli
-    import agent_code.cron_tools
     import agent_code.slash  # noqa: F401
+    import agent_code.tools.cron
 
     assert agent_code.agent is not None
     assert agent_code.cli is not None
-    assert agent_code.cron_tools.cron_list is not None
+    assert agent_code.tools.cron.cron_list is not None
     assert agent_code.slash is not None
 
 
@@ -85,9 +83,9 @@ def test_decode_subprocess_output_prefers_utf8() -> None:
 
 def test_decode_subprocess_output_falls_back_to_system_encoding(monkeypatch) -> None:
     # System commands (dir etc.) emit GBK on Chinese Windows: fall back instead of crashing.
-    import agent_code.fs_safety as fs
+    import agent_code.shell_runner as sr
 
-    monkeypatch.setattr(fs.locale, "getpreferredencoding", lambda *a: "gbk")
+    monkeypatch.setattr(sr.locale, "getpreferredencoding", lambda *a: "gbk")
     assert decode_subprocess_output("中文".encode("gbk")) == "中文"
 
 

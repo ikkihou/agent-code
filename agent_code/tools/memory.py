@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..memdir.store import recall_memory, write_memory
-from ..memdir.types import MEMORY_TYPES
+from ..memory import MEMORY_TYPES, recall_memory, write_memory
 from .core import Tool, ToolContext
 
 

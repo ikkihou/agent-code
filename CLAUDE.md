@@ -58,7 +58,7 @@ Data flow: `cli.py` → `run_agent()` (`agent.py`) → `tool_execution.py` →
   `tool_use` order: `partition_tool_calls()` runs consecutive read-only tools in
   parallel via an order-preserving `ThreadPoolExecutor.map`; write/unknown tools run
   serially. Tool-call args are truncated only in the display preview, never for the call.
-- **Compaction** (`context.py`, `compact_basic.py`): token-budget driven. `ContextBudget`
+- **Compaction** (`context.py`, `compaction.py`): token-budget driven. `ContextBudget`
   tracks API usage plus a chars/4 estimate; at ~80% of the window `compact_to_budget()`
   deterministically replaces the middle with a `<compacted-history>` summary at safe
   `tool_use`/`tool_result` boundaries. The session file stays append-only.
@@ -66,9 +66,9 @@ Data flow: `cli.py` → `run_agent()` (`agent.py`) → `tool_execution.py` →
   formatting. A `Wire` with no sink drops events. `PromptEcho` and `TurnStarted`/
   `TurnEnded` are emitted by the frontend, not the loop.
 - **Tools** (`tools/`): `core.py` defines `Tool`, `ToolContext`, `ToolRegistry`; each
-  domain module exposes `tools() -> list[Tool]` (`read`, `edit`, `shell`, `memory`,
-  `todo`, `plan`, `misc`, `web`). `registry.default_tools()` aggregates them plus cron.
-  New tools usually need an entry in the permission tables (`permissions.py`).
+  domain module exposes `tools() -> list[Tool]` (`read`, `search`, `edit`, `shell`,
+  `memory`, `todo`, `plan`, `question`, `web`, `cron`). `registry.default_tools()`
+  aggregates them. New tools usually need an entry in the permission tables (`permissions.py`).
 - **Tool execution** (`tool_execution.py`): permission decision → PreToolUse hooks → edit
   preflight → ask confirmation → `tools.run()` → PostToolUse hooks. `ask_user_question`
   is answered by the frontend; `exit_plan_mode` is approved before it runs.
@@ -78,25 +78,28 @@ Data flow: `cli.py` → `run_agent()` (`agent.py`) → `tool_execution.py` →
   confinement, read-before-edit, mtime check, diff) lives in `_edit_preflight()` and
   `fs_safety.py`.
 - **Output** (`output.py`): `OutputChunk` is plain text + Rich-vocabulary fragments +
-  `full_width`. `chunk_fragments()` is the single normalization entry point;
-  `pad_full_width()` pads prompt blocks at commit time. Transcripts store the intent,
-  never the padding.
+  `full_width`. `chunk_fragments()` is the single normalization entry point and
+  `chunk_to_text()` converts chunks to Rich `Text`; `pad_full_width()` pads prompt blocks
+  at commit time. Transcripts store the intent, never the padding.
 - **UI** (`ui/`): all interface code lives here. The Textual frontend is `AgentApp`
   (`ui/app.py`, exported as `run_interactive_shell`) with `BlockLog`, `LivePanel`,
-  `QuestionLine`, `OptionList`, `PromptInput`, and `StatusBar`. `BlockLog`
-  (`ui/blocks.py`) is a `VerticalScroll` of static `TextBlock`s interleaved with
-  collapsed-by-default `ThinkingBlock`/`ToolCallBlock` collapsibles, so thinking and
-  tool calls are individually foldable in place. The worker thread posts
-  wire events through a queue and wakes the UI at most once per pending drain;
-  `ui/transcript.py::TranscriptSink` folds batches into ordered render items
-  (`OutputChunk` / `ThinkingItem` / `ToolCallItem`) and owns the
-  `LiveArea` (buffers the open streaming paragraph for in-place `BlockLog` updates,
-  commits closed paragraphs, and renders spinner + pending previews in `LivePanel`). Toolkit-agnostic helpers
-  (events, live state, banner, prompts, completer, paste, status) sit alongside the
-  Textual modules (`app`, `widgets`, `transcript`, `render`, `completion`) and the
-  `ui/styles/default.tcss` stylesheet. Approvals route through `state.asker`; one-shot
-  falls back to typer prompts.
-- **Persistence** (`session.py`, `memdir/`, `file_history.py`): append-only JSONL under
+  `QuestionLine`, `OptionList`, `PromptInput`, and `StatusBar`, organized into four
+  functional subpackages:
+  - `ui/transcript/` (`sink`, `events`, `live`, `blocks`, `block_log`): `TranscriptSink`
+    folds wire batches into ordered render items (`OutputChunk` / `ThinkingItem` /
+    `ToolCallItem`), manages `LiveArea`, and renders into `BlockLog` (`TextBlock`,
+    `StepBlock`, `ThinkingBlock`, `ToolCallBlock`).
+  - `ui/input/` (`prompt`, `paste`, `completer`, `completion_menu`): multiline
+    `PromptInput`, bracketed paste placeholdering, slash/@file/resume completers, and the
+    popup `CompletionController`.
+  - `ui/modals/` (`approval`, `session_picker`): `ApprovalController` for tool
+    confirmations and single-choice questions, plus interactive `/resume` session
+    switching.
+  - `ui/chrome/` (`banner`, `status`, `panels`, `textfit`): startup banner, status bar
+    (with Git status probe), `LivePanel`/`QuestionLine`/`StatusBar` widgets, and cell-width
+    clipping helpers.
+  Approvals route through `state.asker`; one-shot falls back to typer prompts.
+- **Persistence** (`session.py`, `memory.py`, `file_history.py`): append-only JSONL under
   `.agent/sessions/<cwd>/<id>.jsonl`, plus a `<id>.transcript.jsonl` sidecar for replay.
   `-c` / `--resume` work; replay is draw-only and must not re-append history. Long-term
   memory is `.agent/memory/<type>/<slug>.md`, indexed by `MEMORY.md`. The system prompt

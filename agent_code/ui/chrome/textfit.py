@@ -8,7 +8,7 @@ from pathlib import Path
 from rich.cells import cell_len
 from rich.text import Text
 
-from ..output import StyleAndText
+from ...output import StyleAndText
 
 
 def fit_width(text: str, columns: int) -> str:

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .compact_basic import compact_to_budget
+from .compaction import compact_to_budget
 from .context import (
     ContextBudget,
     estimate_message_tokens,
@@ -18,7 +18,8 @@ from .context import (
 )
 from .fs_safety import SkipPolicy, load_gitignore
 from .hooks import run_event_hooks
-from .memdir.store import load_index as load_memory_index
+from .memory import load_agent_md
+from .memory import load_index as load_memory_index
 from .model import (
     CancellationSignal,
     ModelProvider,
@@ -26,7 +27,6 @@ from .model import (
     ModelResponse,
     ToolCall,
 )
-from .project_memory import load_agent_md
 from .runtime import RuntimeState
 from .session import Session
 from .tool_execution import (

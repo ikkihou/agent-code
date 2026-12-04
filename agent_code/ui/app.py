@@ -18,21 +18,23 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import OptionList
 
-from ..context import estimate_messages_tokens
 from ..output import OutputChunk, Span, TranscriptItem
-from ..runtime import PERMISSION_MODES, PromptFallback, PromptRequest, QueuedPrompt, RuntimeState
-from ..session import Session, format_session_label, list_sessions
+from ..runtime import PromptFallback, PromptRequest, QueuedPrompt, RuntimeState
+from ..session import Session
 from ..slash import SlashContext, SlashRegistry, dispatch_slash
 from ..wire import Line, PromptEcho, TurnEnded, TurnStarted, Wire, WireEvent
-from .blocks import BlockLog
-from .completion import CompletionController, CompletionSource
-from .events import render_user_prompt
-from .paste import PasteCache
-from .prompts import ApprovalController
-from .render import render_live
+from .chrome.panels import LivePanel, QuestionLine, StatusBar
+from .input.completer import CompletionSource
+from .input.completion_menu import CompletionController
+from .input.paste import PasteCache
+from .input.prompt import PromptInput
+from .modals.approval import ApprovalController
+from .modals.session_picker import open_resume_picker, switch_session
 from .theme import AGENT_THEME
-from .transcript import TranscriptSink
-from .widgets import LivePanel, PromptInput, QuestionLine, StatusBar
+from .transcript.block_log import BlockLog
+from .transcript.events import render_user_prompt
+from .transcript.live import render_live
+from .transcript.sink import TranscriptSink
 
 
 class AgentApp(App[None]):
@@ -422,53 +424,13 @@ class AgentApp(App[None]):
             self._commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
             return
         ctx = self._current_slash_context()
-        cwd = self._cwd or ctx.cwd
-        current_id = ctx.session_id
-        summaries = list_sessions(cwd)
-        if not summaries:
-            notice = "No sessions found."
-            self._commit_item(
-                OutputChunk(notice + "\n", spans=(Span(notice, "help.description"), Span("\n")))
-            )
-            return
-
-        candidates = [
-            s
-            for s in summaries
-            if s.session_id != current_id
-            or s.message_count > 0
-            or bool((loaded := Session.load_by_id(cwd, s.session_id)) and loaded.transcript_items)
-        ] or summaries
-
-        labels = [format_session_label(s, current_id=current_id) for s in candidates]
-        default_idx = next(
-            (i for i, s in enumerate(candidates) if s.session_id != current_id),
-            0,
-        )
-        if self._approval_ctrl is None:
-            return
-
-        def _on_pick(option_index: int) -> None:
-            if 0 <= option_index < len(candidates):
-                self._switch_session(candidates[option_index].session_id)
-            else:
-                notice = "Resume cancelled."
-                self.query_one(BlockLog).append_item(
-                    OutputChunk(
-                        notice + "\n",
-                        spans=(Span(notice, "help.description"), Span("\n")),
-                    )
-                )
-
-        self._approval_ctrl.begin(
-            {
-                "type": "choice",
-                "question": "Select a session to resume:",
-                "labels": labels,
-                "default": default_idx,
-                "cancel_label": "Cancel",
-            },
-            on_resolve=_on_pick,
+        open_resume_picker(
+            cwd=self._cwd or ctx.cwd,
+            current_id=ctx.session_id,
+            approval_ctrl=self._approval_ctrl,
+            log=self.query_one(BlockLog),
+            on_commit=self._commit_item,
+            on_select=self._switch_session,
         )
 
     def _switch_session(self, session_id: str, *, notice: str = "") -> bool:
@@ -477,61 +439,26 @@ class AgentApp(App[None]):
             self._commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
             return False
 
-        cwd = self._cwd or self._make_slash_context().cwd
-        session = Session.resolve(cwd, session_id)
-        if session is None:
-            self._commit_item(OutputChunk(f"Session not found: {session_id}\n"))
+        switched = switch_session(
+            cwd=self._cwd or self._make_slash_context().cwd,
+            session_id=session_id,
+            state=self._state,
+            log=self.query_one(BlockLog),
+            banner=self._banner,
+            approval_ctrl=self._approval_ctrl,
+            on_commit=self._commit_item,
+            on_session_changed=self._on_session_changed,
+            notice=notice,
+        )
+        if switched is None:
             return False
 
-        saved = session.preferences
-        if saved is not None:
-            mode = saved.get("permission_mode")
-            if mode in PERMISSION_MODES:
-                self._state.permission_mode = mode
-            model = saved.get("model")
-            if model:
-                self._state.model = model
-
-        self._state.on_preferences_changed = lambda: session.save_preferences(
-            permission_mode=self._state.permission_mode,
-            model=self._state.model,
-        )
-        session.save_preferences(
-            permission_mode=self._state.permission_mode,
-            model=self._state.model,
-        )
-
-        if self._state.context_budget is not None:
-            self._state.context_budget.reset_all(estimate_messages_tokens(session.history))
-
-        self._state.clear_todos()
+        session, transcript = switched
         self._session = session
         self._on_transcript = session.append_transcript
-        if self._on_session_changed is not None:
-            self._on_session_changed(session)
-
         self._initial_items.clear()
-        self._transcript = TranscriptSink()
-        self._live = self._transcript.live
-        if self._approval_ctrl is not None:
-            self._approval_ctrl._live = self._live
-
-        log = self.query_one(BlockLog)
-        log.clear_blocks()
-        if self._banner is not None:
-            log.append_item(self._banner)
-        for item in session.replay_items():
-            log.append_item(item)
-        if notice:
-            log.append_item(OutputChunk(notice + "\n"))
-        else:
-            message = f"Resumed session {session.session_id}"
-            log.append_item(
-                OutputChunk(
-                    message + "\n",
-                    spans=(Span(message, "help.description"), Span("\n")),
-                )
-            )
+        self._transcript = transcript
+        self._live = transcript.live
         self._refresh_live()
         self._sync_status()
         return True

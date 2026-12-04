@@ -234,8 +234,8 @@ def _parse_interval_seconds(raw: str) -> int:
 
 def _cmd_loop_add(args: list[str], ctx: SlashContext) -> SlashResult:
     """Create a recurring cron job from ``/loop add`` arguments."""
-    from .cron_tools import cron_create
     from .tools import ToolContext
+    from .tools.cron import cron_create
 
     if not args:
         return SlashResult(
@@ -282,8 +282,8 @@ def _cmd_loop_add(args: list[str], ctx: SlashContext) -> SlashResult:
 
 def _cmd_loop_list(_args: list[str], ctx: SlashContext) -> SlashResult:
     """List active cron jobs."""
-    from .cron_tools import cron_list
     from .tools import ToolContext
+    from .tools.cron import cron_list
 
     return SlashResult(
         handled=True,
@@ -293,8 +293,8 @@ def _cmd_loop_list(_args: list[str], ctx: SlashContext) -> SlashResult:
 
 def _cmd_loop_cancel(args: list[str], ctx: SlashContext) -> SlashResult:
     """Cancel a cron job by ID."""
-    from .cron_tools import cron_cancel
     from .tools import ToolContext
+    from .tools.cron import cron_cancel
 
     if not args:
         return SlashResult(handled=True, message="Usage: /loop cancel <id>")

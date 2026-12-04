@@ -12,7 +12,7 @@ from agent_code.output import OutputChunk
 from agent_code.runtime import RuntimeState
 from agent_code.session import Session
 from agent_code.tools import Tool, ToolRegistry, default_tools
-from agent_code.ui.events import event_to_chunks
+from agent_code.ui.transcript.events import event_to_chunks
 from agent_code.wire import ContextCompacted, Line, PromptEcho, ToolCallCompleted, Wire
 
 

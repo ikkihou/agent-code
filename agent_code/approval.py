@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from .runtime import PromptFallback, PromptRequest, RuntimeState
+from .theme import style
 
 
 def _ask_user(state: RuntimeState, request: PromptRequest, fallback: PromptFallback) -> Any:
@@ -51,6 +52,28 @@ def render_diff(old: str, new: str, path: str, *, markup: bool = True) -> str:
         else:
             formatted.append(escape(line))
     return "\n".join(formatted)
+
+
+def diff_line_role(line: str) -> str:
+    """Return the semantic role for a unified diff or preview line."""
+    if line.startswith("---") or line.startswith("+++"):
+        return "diff.meta"
+    if line.startswith("+"):
+        return "diff.add"
+    if line.startswith("-"):
+        return "diff.remove"
+    if line.startswith("@@"):
+        return "diff.hunk"
+    if line.startswith("⏸"):
+        return "diff.waiting"
+    if line.startswith(("╭", "│", "╰")):
+        return "diff.box"
+    return "diff.context"
+
+
+def diff_line_style(line: str) -> str:
+    """Return the Rich inline style for a unified diff or preview line."""
+    return style(diff_line_role(line))
 
 
 def confirm_edit(state: RuntimeState, path: str, detail: str = "") -> bool:

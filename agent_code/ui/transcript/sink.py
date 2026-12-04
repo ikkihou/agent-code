@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import time
 
-from ..output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
-from ..wire import (
+from ...output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
+from ...wire import (
     TextDelta,
     ThinkingDelta,
     ToolCallCompleted,

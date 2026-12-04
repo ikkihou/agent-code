@@ -26,16 +26,16 @@ from agent_code.output import (
 from agent_code.runtime import RuntimeState
 from agent_code.slash import SlashContext, dispatch_slash
 from agent_code.tools import ToolRegistry
-from agent_code.ui.completer import SlashCompleter
-from agent_code.ui.events import event_to_chunks, render_user_prompt
-from agent_code.ui.live import LiveArea, cap_preview_lines
-from agent_code.ui.prompts import (
+from agent_code.ui.chrome.textfit import fit_width
+from agent_code.ui.input.completer import SlashCompleter
+from agent_code.ui.modals.approval import (
     build_prompt_options,
     format_prompt_preview,
     format_prompt_question,
 )
-from agent_code.ui.textfit import fit_width
-from agent_code.ui.transcript import (
+from agent_code.ui.transcript.events import event_to_chunks, render_user_prompt
+from agent_code.ui.transcript.live import LiveArea, cap_preview_lines
+from agent_code.ui.transcript.sink import (
     ThinkingItem,
     ToolCallItem,
     TranscriptSink,
@@ -549,7 +549,7 @@ def test_consume_batch_emits_thinking_before_the_answer() -> None:
 
 
 def test_tool_fold_formatting() -> None:
-    from agent_code.ui.events import format_tool_fold
+    from agent_code.ui.transcript.events import format_tool_fold
 
     assert format_tool_fold([]) == ""
     assert format_tool_fold([("bash", "ok")]) == "✓ bash"
@@ -749,7 +749,7 @@ def test_markdown_wraps_at_the_requested_width() -> None:
 
 def test_commit_renders_at_the_passed_width() -> None:
     """The commit renderer wraps markdown and pads prompts at the width it is given."""
-    from agent_code.ui.render import chunk_to_text
+    from agent_code.output import chunk_to_text
 
     prose = " ".join(["word"] * 200) + "\n"
     rendered = chunk_to_text(OutputChunk(prose, format="markdown"), width=72)
@@ -958,7 +958,7 @@ def test_slash_completer_ignores_non_command_input() -> None:
 
 def test_bottom_toolbar_only_shows_mode_and_model() -> None:
     from agent_code.runtime import TodoItem
-    from agent_code.ui.status import bottom_toolbar
+    from agent_code.ui.chrome.status import bottom_toolbar
 
     state = RuntimeState(permission_mode="plan", model="mock")
     state.todo_store = [TodoItem(content="task", status="in_progress", active_form="working")]
@@ -969,7 +969,7 @@ def test_bottom_toolbar_only_shows_mode_and_model() -> None:
 def test_bottom_toolbar_shows_context_usage() -> None:
     """With a live budget the toolbar gains a token bar; hot styling at threshold."""
     from agent_code.context import ContextBudget
-    from agent_code.ui.status import bottom_toolbar
+    from agent_code.ui.chrome.status import bottom_toolbar
 
     state = RuntimeState(permission_mode="default", model="mock")
     budget = ContextBudget(window_tokens=100_000)
@@ -993,7 +993,7 @@ def test_bottom_toolbar_shows_context_usage() -> None:
 
 def test_bottom_toolbar_mode_segment_tint_tracks_permission_mode() -> None:
     """The mode segment's color class follows the permission mode."""
-    from agent_code.ui.status import bottom_toolbar
+    from agent_code.ui.chrome.status import bottom_toolbar
 
     for mode, cls in [
         ("default", "mode.default"),
@@ -1006,7 +1006,7 @@ def test_bottom_toolbar_mode_segment_tint_tracks_permission_mode() -> None:
 
 def test_bottom_toolbar_omits_context_without_budget() -> None:
     """No budget (one-shot state) -> no context segment, no misleading zero."""
-    from agent_code.ui.status import bottom_toolbar
+    from agent_code.ui.chrome.status import bottom_toolbar
 
     state = RuntimeState(permission_mode="default", model="mock")
     text = "".join(t for _s, t in bottom_toolbar(state))

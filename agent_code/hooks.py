@@ -9,9 +9,8 @@ from typing import Any
 
 from rich.console import Console
 
-from .bash_runner import run_cancellable_subprocess
-from .fs_safety import decode_subprocess_output
 from .model import CancellationSignal
+from .shell_runner import decode_subprocess_output, run_cancellable_subprocess
 
 HOOKS_FILE = "hooks.json"
 console = Console()

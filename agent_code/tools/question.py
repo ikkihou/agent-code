@@ -18,7 +18,7 @@ def _ask_user_question(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def tools() -> list[Tool]:
-    """Return utility Tool definitions."""
+    """Return user question Tool definitions."""
     return [
         Tool(
             name="ask_user_question",

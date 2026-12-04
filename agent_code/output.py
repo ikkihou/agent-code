@@ -303,3 +303,14 @@ def pad_full_width(fragments: Iterable[StyleAndText], columns: int) -> list[Styl
     if line_has_text and line_style and line_width < columns:
         append_fragment(line_style, " " * (columns - line_width))
     return padded
+
+
+def chunk_to_text(chunk: OutputChunk, width: int | None = None) -> Text:
+    """Convert an OutputChunk into a Rich ``Text`` object wrapped/padded to ``width``."""
+    fragments = chunk_fragments(chunk, width=width)
+    if chunk.full_width and width is not None:
+        fragments = pad_full_width(fragments, width)
+    text = Text()
+    for frag_style, piece in fragments:
+        text.append(piece, style=frag_style)
+    return text

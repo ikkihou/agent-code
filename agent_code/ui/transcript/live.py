@@ -1,15 +1,20 @@
-"""In-progress Live area state: spinner, streaming paragraph buffer, and pending preview."""
+"""In-progress Live area state and Rich rendering: spinner, streaming buffer, and pending preview."""
 
 from __future__ import annotations
 
 import re
 
-from ..output import StyleAndText
-from ..wire import CommandPreview, DiffPreview, WireEvent
-from .textfit import fit_width
+from rich.text import Text
+
+from ...approval import diff_line_style
+from ...output import StyleAndText
+from ...theme import style
+from ...wire import CommandPreview, DiffPreview, WireEvent
+from ..chrome.textfit import fit_width
 
 PENDING_PREVIEW_MAX_LINES = 20
 SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SPINNER_STYLE = style("live.spinner")
 
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
@@ -133,3 +138,60 @@ def preview_lines(event: WireEvent) -> list[str] | None:
     if isinstance(event, CommandPreview):
         return [f"⏸ bash {event.command[:60]} — waiting for approval"]
     return None
+
+
+def _append_spinner_line(text: Text, piece: str) -> None:
+    """Append a multi-toned spinner line (activity, elapsed time, and interrupt hint)."""
+    if " · " not in piece:
+        text.append(piece, style=SPINNER_STYLE)
+        return
+    head, rest = piece.split(" · ", 1)
+    glyph, _, activity = head.partition(" ")
+    text.append(glyph, style=SPINNER_STYLE)
+    if activity:
+        text.append(" ", style=style("live.spinner.sep"))
+        text.append(activity, style=style("live.spinner.activity"))
+    text.append(" · ", style=style("live.spinner.sep"))
+    if "  " in rest:
+        elapsed, hint = rest.split("  ", 1)
+        text.append(elapsed, style=style("live.spinner.elapsed"))
+        text.append(f"  {hint}", style=style("live.spinner.hint"))
+    else:
+        text.append(rest, style=style("live.spinner.elapsed"))
+
+
+def _append_preview_line(text: Text, piece: str) -> None:
+    """Append one Live preview line, separating the approval icon from its detail."""
+    if piece.startswith("⏸"):
+        text.append("⏸", style=style("diff.waiting"))
+        rest = piece[1:]
+        marker = " — "
+        if marker in rest:
+            head, tail = rest.split(marker, 1)
+            text.append(head, style=style("live.preview"))
+            text.append(marker, style=style("live.preview.sep"))
+            text.append(tail, style=style("live.preview.hint"))
+        else:
+            text.append(rest, style=style("live.preview"))
+        return
+    if piece.startswith(("╭", "│", "╰")):
+        text.append(piece, style=style("live.preview.box"))
+        return
+    text.append(piece, style=diff_line_style(piece))
+
+
+def render_live(live: LiveArea, columns: int, now: float) -> Text:
+    """Render the uncommitted LiveArea state into a Rich ``Text`` object."""
+    text = Text()
+    for kind, piece in live.formatted(columns, now):
+        if "spinner" in kind:
+            _append_spinner_line(text, piece)
+        elif "preview" in kind:
+            _append_preview_line(text, piece)
+        elif "steer" in kind:
+            text.append(piece, style=style("live.steer"))
+        elif "queued" in kind:
+            text.append(piece, style=style("live.queued"))
+        else:
+            text.append(piece)
+    return text

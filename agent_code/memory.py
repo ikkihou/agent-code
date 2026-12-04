@@ -1,21 +1,84 @@
-"""Read, write, and keyword-recall operations for cross-session memories."""
+"""Project rules (``AGENT.md``) loader and cross-session memory store (``.agent/memory/``)."""
 
 from __future__ import annotations
 
+import hashlib
+import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
-from .paths import (
-    INDEX_MAX_BYTES,
-    INDEX_MAX_LINES,
-    ensure_memdir,
-    get_memdir,
-    index_path,
-    topic_path,
-)
-from .types import MEMORY_TYPES, MemoryEntry, make_slug
-
+MEMORY_TYPES: tuple[str, ...] = ("user", "feedback", "project", "reference")
+MEMORY_DIR = ".agent/memory"
+INDEX_FILE = "MEMORY.md"
+INDEX_MAX_LINES = 200
+INDEX_MAX_BYTES = 25 * 1024
+_MAX_AGENT_MD_BYTES = 50 * 1024
 _MEMDIR_LOCK = threading.RLock()
+
+
+@dataclass
+class MemoryEntry:
+    """Single cross-session memory record."""
+
+    mem_type: str
+    title: str
+    slug: str
+    body: str
+    file_path: str
+
+
+def load_agent_md(cwd: Path) -> str | None:
+    """Read ``<cwd>/AGENT.md`` wrapped in ``<project-rules>``, truncated at 50 KiB."""
+    agent_md = cwd / "AGENT.md"
+    if not agent_md.exists():
+        return None
+
+    content = agent_md.read_text(encoding="utf-8", errors="replace").strip()
+    if not content:
+        return None
+
+    raw_bytes = content.encode("utf-8")
+    if len(raw_bytes) > _MAX_AGENT_MD_BYTES:
+        truncated = raw_bytes[:_MAX_AGENT_MD_BYTES].decode("utf-8", errors="replace")
+        content = truncated + "\n\n[... AGENT.md truncated at 50 KB ...]"
+
+    return f"<project-rules>\n{content}\n</project-rules>"
+
+
+def make_slug(title: str, max_len: int = 64) -> str:
+    """Convert ``title`` into a filename-safe ASCII slug (falling back to a SHA-1 prefix)."""
+    slug = title.lower().strip()
+    slug = re.sub(r"[^a-z0-9\s-]", "", slug)
+    slug = re.sub(r"[-\s]+", "-", slug)
+    slug = slug.strip("-")[:max_len]
+    if not slug:
+        slug = "mem-" + hashlib.sha1(title.encode("utf-8")).hexdigest()[:8]
+    return slug
+
+
+def get_memdir(cwd: Path) -> Path:
+    """Return the root memory directory path under ``cwd``."""
+    return cwd / MEMORY_DIR
+
+
+def ensure_memdir(cwd: Path) -> Path:
+    """Create the root memory directory and all category subdirectories if missing."""
+    memdir = get_memdir(cwd)
+    memdir.mkdir(parents=True, exist_ok=True)
+    for sub in MEMORY_TYPES:
+        (memdir / sub).mkdir(exist_ok=True)
+    return memdir
+
+
+def index_path(cwd: Path) -> Path:
+    """Return the path to ``MEMORY.md`` under ``cwd``."""
+    return get_memdir(cwd) / INDEX_FILE
+
+
+def topic_path(cwd: Path, mem_type: str, slug: str) -> Path:
+    """Return the markdown file path for a memory topic."""
+    return get_memdir(cwd) / mem_type / f"{slug}.md"
 
 
 def load_index(cwd: Path) -> str | None:

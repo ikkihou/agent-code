@@ -158,11 +158,11 @@ def test_python_renderers_have_no_hex_literals() -> None:
     hex_re = re.compile(r"#[0-9a-fA-F]{6}")
     root = Path(output_module.__file__).parent / "ui"
     offenders: list[str] = []
-    for path in root.glob("*.py"):
+    for path in root.rglob("*.py"):
         if path.name == "theme.py":
             continue
         if hex_re.search(path.read_text(encoding="utf-8")):
-            offenders.append(path.name)
+            offenders.append(str(path.relative_to(root)))
     assert offenders == []
 
 

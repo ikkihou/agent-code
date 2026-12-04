@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_code.compact_basic import (
+from agent_code.compaction import (
     compact_to_budget,
     is_safe_boundary,
 )

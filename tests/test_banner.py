@@ -9,7 +9,7 @@ from rich.cells import cell_len
 
 from agent_code import __version__
 from agent_code.output import OutputChunk
-from agent_code.ui.banner import _BAO, build_banner
+from agent_code.ui.chrome.banner import _BAO, build_banner
 
 CWD = Path("/tmp/example-project")
 
