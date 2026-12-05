@@ -304,7 +304,7 @@ class Session:
                 "model": model,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
-            with open(self.file_path, "a", encoding="utf-8") as f:
+            with self.file_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
     @property
@@ -332,7 +332,7 @@ class Session:
         """Append messages with a UTC timestamp to the session JSONL file."""
         with self._lock:
             now = datetime.now(timezone.utc).isoformat()
-            with open(self.file_path, "a", encoding="utf-8") as f:
+            with self.file_path.open("a", encoding="utf-8") as f:
                 for msg in messages:
                     record = {
                         "role": msg["role"],
@@ -352,7 +352,7 @@ class Session:
         if record is None:
             return
         with self._lock:
-            with open(self.transcript_path, "a", encoding="utf-8") as f:
+            with self.transcript_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
     @property

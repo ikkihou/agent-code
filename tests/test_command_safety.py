@@ -121,7 +121,7 @@ def _bash_request(
         tool_name="bash",
         args={"command": command, "background": background},
         mode=mode,
-        cwd=cwd or Path("."),
+        cwd=cwd or Path(),
     )
 
 

@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .command_safety import is_read_only_command
+
+PermissionBehavior = Literal["allow", "ask", "deny"]
 
 
 @dataclass
@@ -24,7 +26,7 @@ class PermissionRequest:
 class PermissionDecision:
     """Outcome of a permission check: ``allow``, ``ask``, or ``deny``."""
 
-    behavior: str  # "allow" | "ask" | "deny"
+    behavior: PermissionBehavior
     message: str | None = None
 
 

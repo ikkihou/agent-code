@@ -1400,7 +1400,7 @@ def test_resume_command_opens_interactive_picker_and_switches_on_enter(
     newer.append_messages([{"role": "user", "content": "newer topic"}])
     newer.append_transcript(OutputChunk("newer transcript line\n"))
 
-    now = os.stat(newer.file_path).st_mtime
+    now = newer.file_path.stat().st_mtime
     os.utime(older.file_path, (now - 20, now - 20))
     os.utime(newer.file_path, (now + 20, now + 20))
 

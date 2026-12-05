@@ -21,5 +21,5 @@ When you change behavior, update code and its test. If a new rule matters to fut
 
 - Keep `AGENT.md` separate: only it is injected at runtime; never merge it into `AGENTS.md`/`CLAUDE.md`.
 - Prefer pure functions, `tmp_path`, `MockProvider`, and an explicit `Wire`; tests never touch the network or real user files.
-- Comments, docstrings, and user-facing strings are English. Commit messages are Conventional Commits.
+- Commit messages are Conventional Commits.
 - This file is deliberately small; `test_agent_instructions_stay_minimal` enforces the budget.

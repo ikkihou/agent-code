@@ -189,8 +189,8 @@ def start_background(command: str, cwd: Path) -> dict[str, Any]:
     out_path = bg_dir / f"{bg_id}.out"
     err_path = bg_dir / f"{bg_id}.err"
 
-    out_f = open(out_path, "w", encoding="utf-8", errors="replace")
-    err_f = open(err_path, "w", encoding="utf-8", errors="replace")
+    out_f = out_path.open("w", encoding="utf-8", errors="replace")
+    err_f = err_path.open("w", encoding="utf-8", errors="replace")
 
     proc = subprocess.Popen(
         command,

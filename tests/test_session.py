@@ -66,7 +66,7 @@ def test_load_latest_ignores_newer_transcript_sidecar(tmp_path: Path) -> None:
     session.append_messages(messages)
     session.append_transcript(OutputChunk("\n\n> hello\n"))
 
-    now = os.stat(session.transcript_path).st_mtime
+    now = session.transcript_path.stat().st_mtime
     os.utime(session.file_path, (now - 10, now - 10))
     os.utime(session.transcript_path, (now + 10, now + 10))
 
@@ -177,7 +177,7 @@ def test_list_sessions_extracts_preview_and_resolves_by_prefix_or_latest(
     second = Session.create(tmp_path)
     second.append_messages([{"role": "user", "content": "second session prompt"}])
 
-    now = os.stat(second.file_path).st_mtime
+    now = second.file_path.stat().st_mtime
     os.utime(first.file_path, (now - 10, now - 10))
     os.utime(second.file_path, (now + 10, now + 10))
 

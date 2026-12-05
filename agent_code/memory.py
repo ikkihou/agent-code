@@ -157,7 +157,7 @@ def write_memory(cwd: Path, mem_type: str, title: str, body: str) -> MemoryEntry
         if not ipath.exists():
             ipath.write_text("# Memory Index\n\n" + index_line, encoding="utf-8")
         else:
-            with open(ipath, "a", encoding="utf-8") as f:
+            with ipath.open("a", encoding="utf-8") as f:
                 f.write(index_line)
 
         return MemoryEntry(

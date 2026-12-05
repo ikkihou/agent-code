@@ -55,7 +55,7 @@ def test_tool_registry_run_unknown_tool() -> None:
     registry = ToolRegistry()
     result = registry.run(
         ToolCall(id="1", name="nope", arguments={}),
-        ToolContext(cwd=Path(".")),
+        ToolContext(cwd=Path()),
     )
     assert result.is_error
     assert "unknown tool" in result.content
