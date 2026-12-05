@@ -33,7 +33,9 @@ packages = ["agent_code"]
 package = true
 
 [tool.ruff.lint]
-select = ["E", "F", "I"]
+# FA: future annotations where required; PGH: no blanket type-ignore/noqa;
+# T20: no print() -- output goes through Rich Console.
+select = ["E", "F", "I", "FA", "PGH", "T20"]
 ignore = ["F401", "E402", "E501"]
 
 [tool.ruff]
