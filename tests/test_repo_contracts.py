@@ -301,7 +301,7 @@ def test_model_provider_stream_is_async() -> None:
         return isinstance(node, ast.Name) and node.id == "AsyncIterator"
 
     implementations = 0
-    for path in [PACKAGE_ROOT / "model.py", *PACKAGE_ROOT.rglob("llm/**/*.py")]:
+    for path in _python_files(PACKAGE_ROOT / "llm"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "complete_stream":

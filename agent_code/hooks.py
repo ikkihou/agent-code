@@ -9,7 +9,7 @@ from typing import Any
 
 from rich.console import Console
 
-from .model import CancellationSignal
+from .llm import CancellationSignal
 from .shell_runner import decode_subprocess_output, run_cancellable_subprocess
 
 HOOKS_FILE = "hooks.json"

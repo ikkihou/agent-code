@@ -22,8 +22,8 @@ from .fs_safety import (
     resolve_in_cwd,
 )
 from .hooks import run_tool_hooks
+from .llm import ToolCall
 from .llm.types import make_tool_result_block
-from .model import ToolCall
 from .permissions import PermissionRequest, decide_permission
 from .runtime import RuntimeState
 from .tools import ToolContext, ToolRegistry

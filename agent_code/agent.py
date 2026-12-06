@@ -18,6 +18,13 @@ from .context import (
 )
 from .fs_safety import SkipPolicy, load_gitignore
 from .hooks import run_event_hooks
+from .llm import (
+    CancellationSignal,
+    ModelProvider,
+    ModelRequestAborted,
+    ModelResponse,
+    ToolCall,
+)
 from .llm.transform import _ANTHROPIC_CONSTRAINTS, ProtocolConstraints, transform_messages
 from .llm.types import (
     assistant_message,
@@ -27,13 +34,6 @@ from .llm.types import (
 )
 from .memory import load_agent_md
 from .memory import load_index as load_memory_index
-from .model import (
-    CancellationSignal,
-    ModelProvider,
-    ModelRequestAborted,
-    ModelResponse,
-    ToolCall,
-)
 from .runtime import RuntimeState
 from .session import Session
 from .tool_execution import (

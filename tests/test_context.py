@@ -17,7 +17,7 @@ from agent_code.context import (
     ratio_bar,
     resolve_window,
 )
-from agent_code.model import MockProvider, _to_model_response
+from agent_code.llm import MockProvider, _to_model_response
 from agent_code.runtime import RuntimeState
 from agent_code.slash import SlashContext, dispatch_slash
 

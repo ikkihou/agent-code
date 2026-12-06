@@ -12,7 +12,7 @@ import html2text
 import httpx
 
 from ..fs_safety import truncate_output
-from ..model import CancellationSignal
+from ..llm import CancellationSignal
 from .core import Tool, ToolContext
 
 WEB_USER_AGENT = "agent-code/0.1 (+https://example.com/agent-code)"

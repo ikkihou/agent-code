@@ -13,7 +13,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any, cast
 
-from agent_code.model import AnthropicProvider, ModelRequestAborted
+from agent_code.llm import AnthropicProvider, ModelRequestAborted
 
 
 class _Delta:

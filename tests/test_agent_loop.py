@@ -7,7 +7,7 @@ from typing import Any
 
 from agent_code.agent import run_agent
 from agent_code.context import ContextBudget, TokenUsage, estimate_messages_tokens
-from agent_code.model import MockProvider, ModelResponse, ModelStreamEvent, ToolCall
+from agent_code.llm import MockProvider, ModelResponse, ModelStreamEvent, ToolCall
 from agent_code.output import OutputChunk
 from agent_code.runtime import RuntimeState
 from agent_code.session import Session

@@ -1608,7 +1608,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
     import threading
 
     from agent_code.agent import run_agent
-    from agent_code.model import ModelResponse, ModelStreamEvent, ToolCall
+    from agent_code.llm import ModelResponse, ModelStreamEvent, ToolCall
     from agent_code.tools import default_tools
     from agent_code.ui.chrome.panels import LivePanel
     from agent_code.wire import Wire

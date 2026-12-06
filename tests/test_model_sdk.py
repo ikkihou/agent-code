@@ -17,7 +17,7 @@ import httpx
 import pytest
 from anthropic import AsyncAnthropic
 
-from agent_code.model import AnthropicProvider
+from agent_code.llm import AnthropicProvider
 
 Message = dict[str, Any]
 

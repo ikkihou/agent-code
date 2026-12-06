@@ -17,7 +17,7 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import OptionList
 
-from ..model import _ABORT_POLL_S
+from ..llm import _ABORT_POLL_S
 from ..output import OutputChunk, Span, TranscriptItem
 from ..runtime import PromptRequest, QueuedPrompt, RuntimeState
 from ..session import Session

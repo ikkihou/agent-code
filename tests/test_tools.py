@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_code.model import ToolCall
+from agent_code.llm import ToolCall
 from agent_code.shell_runner import decode_subprocess_output
 from agent_code.tools import ToolContext, ToolRegistry, default_tools
 

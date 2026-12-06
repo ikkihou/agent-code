@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_code.model import ToolCall
+from agent_code.llm import ToolCall
 from agent_code.runtime import RuntimeState
 
 

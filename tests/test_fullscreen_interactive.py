@@ -14,7 +14,7 @@ from typing import Any
 from rich.cells import cell_len
 
 from agent_code.agent import run_agent
-from agent_code.model import ModelResponse, ModelStreamEvent
+from agent_code.llm import ModelResponse, ModelStreamEvent
 from agent_code.output import (
     OutputChunk,
     Span,

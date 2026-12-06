@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..fs_safety import ReadFileState, SkipPolicy
-from ..model import ToolCall, ToolResult
+from ..llm import ToolCall, ToolResult
 from ..runtime import RuntimeState
 
 

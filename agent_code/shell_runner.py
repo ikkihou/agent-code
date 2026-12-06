@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .fs_safety import truncate_output
-from .model import CancellationSignal
+from .llm import CancellationSignal
 
 MINIMAL_ENV: dict[str, str] = {
     "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
