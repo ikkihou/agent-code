@@ -127,13 +127,13 @@ def _cmd_model(args: list[str], ctx: SlashContext) -> SlashResult:
 def _cmd_models(args: list[str], ctx: SlashContext) -> SlashResult:
     """List configured provider/model pairs or switch to ``provider`` or ``provider/model``.
 
-    Switching updates ``state`` so the next turn builds the new provider from
-    configuration; cross-provider continuation is cleaned by the transform layer.
+    Only providers declared in settings.json exist; switching updates ``state`` so
+    the next turn builds the new provider from configuration. Cross-provider
+    continuation is cleaned by the transform layer.
     """
-    from .llm.config import load_config
-    from .llm.registry import BUILTIN_PROVIDER_CONFIGS
+    from .llm.config import load_settings
 
-    configs = load_config(builtin=BUILTIN_PROVIDER_CONFIGS)
+    configs = load_settings().providers
 
     if not args:
         lines: list[str] = []

@@ -142,6 +142,7 @@ async def test_anthropic_messages_live(_gateway: object) -> None:
         base_url=MAGPIE_BASE,
         max_tokens=60,
         thinking_budget=None,
+        api_key=_key(),
     )
     deltas, final = await _drain(provider.complete_stream([user_message("Say exactly: anthropic-ok")]))
     assert deltas

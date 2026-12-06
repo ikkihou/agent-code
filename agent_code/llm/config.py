@@ -1,13 +1,29 @@
-"""User-level LLM configuration: ``~/.config/agent-code/llm.json``.
+"""agent-code's own configuration: ``~/.config/agent-code/settings.json``.
 
-Each entry under ``providers`` names one provider (a vendor endpoint + model
-catalog + protocol binding). Built-in defaults for known vendors come from the
-registry; user entries override or extend them, and custom entries (any
-base_url + protocol + models list) make arbitrary OpenAI-compatible endpoints
-usable. The ``protocol`` field is explicit so name->protocol is never inferred.
+The file is the single source of truth for providers, models, and environment
+variables — nothing is read from other agents' configs, and nothing is loaded
+that the file does not declare. Shape:
 
-Auth resolution order: ``api_key`` (plaintext) -> ``api_key_env`` variable ->
-vendor default env name. Plaintext keys belong in a 0600 file.
+.. code-block:: json
+
+    {
+      "env": {"ANTHROPIC_AUTH_TOKEN": "sk-..."},
+      "default_provider": "magpie",
+      "providers": {
+        "magpie": {
+          "protocol": "openai-completions",
+          "base_url": "http://127.0.0.1:3425/v1",
+          "api_key_env": "ANTHROPIC_AUTH_TOKEN",
+          "models": ["workbuddy/auto", "workbuddy/deepseek-v4.1-flash"],
+          "default_model": "workbuddy/auto",
+          "context_window": 256000
+        }
+      }
+    }
+
+Auth resolution: ``api_key`` (plaintext) -> ``api_key_env`` looked up in the
+file's ``env`` block, then the process environment. Plaintext keys belong in a
+0600 file.
 """
 
 from __future__ import annotations
@@ -15,16 +31,17 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 CONFIG_DIR_NAME = "agent-code"
-CONFIG_FILE_NAME = "llm.json"
+CONFIG_FILE_NAME = "settings.json"
 
 
 @dataclass
 class ProviderConfig:
-    """Resolved configuration for one provider entry."""
+    """One provider entry: vendor endpoint + model catalog + protocol binding."""
 
     name: str
     protocol: str
@@ -37,128 +54,103 @@ class ProviderConfig:
     max_output_tokens: int = 4096
 
 
+@dataclass(frozen=True)
+class Settings:
+    """Parsed settings file: environment variables plus the provider table."""
+
+    env: dict[str, str] = field(default_factory=dict)
+    providers: dict[str, ProviderConfig] = field(default_factory=dict)
+    default_provider: str | None = None
+
+
 def default_config_path(home: Path | None = None) -> Path:
-    """Return the platform config path for ``llm.json``."""
+    """Return the settings path: ``~/.config/agent-code/settings.json``."""
     if home is None:
         home = Path.home()
     return home / ".config" / CONFIG_DIR_NAME / CONFIG_FILE_NAME
 
 
-def _parse_provider(name: str, raw: dict[str, Any], defaults: ProviderConfig) -> ProviderConfig:
-    """Merge one user entry over the built-in defaults for that provider."""
+def _parse_provider(name: str, raw: dict[str, Any]) -> ProviderConfig:
+    """Build one ProviderConfig from a raw settings entry."""
+    models = [str(m) for m in raw.get("models", [])]
     return ProviderConfig(
         name=name,
-        protocol=str(raw.get("protocol", defaults.protocol)),
-        base_url=str(raw.get("base_url", defaults.base_url)),
+        protocol=str(raw.get("protocol", "openai-completions")),
+        base_url=str(raw.get("base_url", "")),
         api_key=raw.get("api_key"),
-        api_key_env=raw.get("api_key_env", defaults.api_key_env),
-        models=[str(m) for m in raw.get("models", defaults.models)],
-        default_model=raw.get("default_model", defaults.default_model),
-        context_window=raw.get("context_window", defaults.context_window),
-        max_output_tokens=int(raw.get("max_output_tokens", defaults.max_output_tokens)),
+        api_key_env=raw.get("api_key_env"),
+        models=models,
+        default_model=raw.get("default_model") or (models[0] if models else None),
+        context_window=raw.get("context_window"),
+        max_output_tokens=int(raw.get("max_output_tokens", 4096)),
     )
 
 
-def load_config(
-    path: Path | None = None,
-    builtin: dict[str, ProviderConfig] | None = None,
-) -> dict[str, ProviderConfig]:
-    """Load ``llm.json`` and merge user entries over built-in provider defaults.
-
-    Unknown providers (custom entries) become new ProviderConfig entries. A missing
-    or malformed file leaves the built-in table untouched.
-    """
-    merged = {name: _clone(cfg) for name, cfg in (builtin or {}).items()}
-    if path is None:
-        path = default_config_path()
+@lru_cache(maxsize=None)
+def _cached_settings(config_path: str, home: str) -> Settings:
+    """Parse and cache settings; cache key covers path and home so tests can redirect."""
+    path = Path(config_path)
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except (FileNotFoundError, json.JSONDecodeError, PermissionError, UnicodeError, OSError):
-        return merged
+        return Settings()
+
     if not isinstance(data, dict):
-        return merged
+        return Settings()
 
+    env_raw = data.get("env")
+    env = (
+        {str(k): str(v) for k, v in env_raw.items() if isinstance(v, (str, int, float, bool))}
+        if isinstance(env_raw, dict)
+        else {}
+    )
+
+    providers: dict[str, ProviderConfig] = {}
     raw_providers = data.get("providers")
-    if not isinstance(raw_providers, dict):
-        return merged
+    if isinstance(raw_providers, dict):
+        for name, raw in raw_providers.items():
+            if isinstance(raw, dict):
+                providers[str(name)] = _parse_provider(str(name), raw)
 
-    for name, raw in raw_providers.items():
-        if not isinstance(raw, dict):
-            continue
-        base = merged.get(name)
-        if base is not None:
-            merged[name] = _parse_provider(name, raw, base)
-        else:
-            protocol = str(raw.get("protocol", "openai-completions"))
-            merged[name] = ProviderConfig(
-                name=name,
-                protocol=protocol,
-                base_url=str(raw.get("base_url", "")),
-                api_key=raw.get("api_key"),
-                api_key_env=raw.get("api_key_env"),
-                models=[str(m) for m in raw.get("models", [])],
-                default_model=raw.get("default_model"),
-                context_window=raw.get("context_window"),
-                max_output_tokens=int(raw.get("max_output_tokens", 4096)),
-            )
-    return merged
+    default_provider = data.get("default_provider")
+    return Settings(
+        env=env,
+        providers=providers,
+        default_provider=str(default_provider) if isinstance(default_provider, str) else None,
+    )
 
 
-def _claude_settings_env() -> dict[str, str]:
-    """Read the ``env`` block of ``~/.claude/settings.json``.
+def load_settings(home: Path | None = None) -> Settings:
+    """Load and cache ``~/.config/agent-code/settings.json``.
 
-    The agent CLI is often launched without those variables exported, but the
-    user's token lives there; it participates in auth resolution below.
+    A missing or malformed file yields empty Settings: providers not declared
+    there do not exist. Tests redirect ``home``; the cache keys on both inputs.
     """
-    try:
-        data = json.loads(
-            (Path.home() / ".claude" / "settings.json").read_text(
-                encoding="utf-8", errors="replace"
-            )
-        )
-        env = data.get("env", {})
-        return env if isinstance(env, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError, PermissionError, UnicodeError, OSError):
-        return {}
+    resolved_home = home if home is not None else Path.home()
+    return _cached_settings(str(default_config_path(resolved_home)), str(resolved_home))
+
+
+def reset_settings_cache() -> None:
+    """Drop the cached settings (tests, or after the user edits the file mid-run)."""
+    _cached_settings.cache_clear()
+
+
+def get_provider(name: str) -> ProviderConfig | None:
+    """Return one configured provider, or None if the settings file does not declare it."""
+    return load_settings().providers.get(name)
 
 
 def resolve_api_key(config: ProviderConfig) -> str | None:
-    """Resolve the API key: plaintext -> named env var -> vendor default env var.
-
-    Environment lookup covers both the process environment and the ``env`` block
-    of ``~/.claude/settings.json`` (settings win only where the process has no
-    value, mirroring shell-export semantics).
-    """
+    """Resolve the API key: plaintext -> api_key_env in settings env -> process env."""
     if config.api_key:
         return config.api_key
-    settings_env = _claude_settings_env()
-    env_chain: list[str | None] = [config.api_key_env]
-    if config.name == "anthropic":
-        env_chain += ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]
-    elif config.name == "openai":
-        env_chain += ["OPENAI_API_KEY"]
-    elif config.name == "google":
-        env_chain += ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
-    elif config.name == "deepseek":
-        env_chain += ["DEEPSEEK_API_KEY"]
-    for var in env_chain:
-        if not var:
-            continue
-        value = os.environ.get(var) or settings_env.get(var)
+    if config.api_key_env:
+        value = load_settings().env.get(config.api_key_env) or os.environ.get(config.api_key_env)
         if value:
             return str(value)
     return None
 
 
-def _clone(cfg: ProviderConfig) -> ProviderConfig:
-    return ProviderConfig(
-        name=cfg.name,
-        protocol=cfg.protocol,
-        base_url=cfg.base_url,
-        api_key=cfg.api_key,
-        api_key_env=cfg.api_key_env,
-        models=list(cfg.models),
-        default_model=cfg.default_model,
-        context_window=cfg.context_window,
-        max_output_tokens=cfg.max_output_tokens,
-    )
+def settings_env_value(name: str) -> str | None:
+    """Look up one variable from the settings file's ``env`` block only."""
+    return load_settings().env.get(name)

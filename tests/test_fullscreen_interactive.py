@@ -963,7 +963,7 @@ def test_bottom_toolbar_only_shows_mode_and_model() -> None:
     state = RuntimeState(permission_mode="plan", model="mock")
     state.todo_store = [TodoItem(content="task", status="in_progress", active_form="working")]
     fragments = bottom_toolbar(state)
-    assert "".join(text for _style, text in fragments) == " plan   anthropic/mock"
+    assert "".join(text for _style, text in fragments) == " plan   mock/mock"
 
 
 def test_bottom_toolbar_shows_context_usage() -> None:

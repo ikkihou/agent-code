@@ -354,7 +354,7 @@ def test_state_setters_notify_preference_persistence_only_on_change() -> None:
     state.set_model("mock-model")
     state.set_model("mock-model")
 
-    assert calls == [("plan", "deepseek-v4-flash"), ("plan", "mock-model")]
+    assert calls == [("plan", "mock-1"), ("plan", "mock-model")]
 
 
 async def test_execute_plan_boundary_calls_skips_other_tools(tmp_path) -> None:

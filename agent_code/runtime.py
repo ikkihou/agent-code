@@ -74,8 +74,8 @@ class RuntimeState:
     """
 
     permission_mode: str = "default"
-    model: str = "deepseek-v4-flash"
-    provider: str = "anthropic"
+    model: str = "mock-1"
+    provider: str = "mock"
     context_budget: ContextBudget | None = None
     abort_event: threading.Event = field(default_factory=threading.Event)
     input_queue: Queue[QueuedPrompt | str] = field(default_factory=Queue)

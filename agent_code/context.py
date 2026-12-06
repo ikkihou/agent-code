@@ -188,15 +188,13 @@ def resolve_window(
         if parsed > 0:
             return parsed
 
-    # Provider registry config (built-in defaults merged with the user's llm.json)
-    # carries per-provider window sizes; consult it before the static fallback.
+    # The provider's settings.json entry carries its window size when declared.
     try:
-        from .llm.config import load_config
-        from .llm.registry import BUILTIN_PROVIDER_CONFIGS
+        from .llm.config import get_provider
     except ImportError:  # pragma: no cover - circular-import guard in odd init orders
         return PROVIDER_WINDOWS.get(provider, FALLBACK_WINDOW)
 
-    config = load_config(builtin=BUILTIN_PROVIDER_CONFIGS).get(provider)
+    config = get_provider(provider)
     if config is not None and config.context_window and config.context_window > 0:
         return config.context_window
 

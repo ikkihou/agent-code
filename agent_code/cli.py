@@ -46,33 +46,67 @@ from .wire import (
 console = Console()
 app = typer.Typer(add_completion=False)
 
-DEFAULT_MODEL = "workbuddy/auto"
 DEFAULT_PERMISSION_MODE = "default"
+
+
+def _settings_default_pair() -> tuple[str, str]:
+    """Return ``(provider, model)`` from settings.json's default_provider, if declared."""
+    from .llm.config import load_settings
+
+    settings = load_settings()
+    name = settings.default_provider
+    if name is None:
+        return "", ""
+    provider = settings.providers.get(name)
+    if provider is None or provider.default_model is None:
+        return name, ""
+    return name, provider.default_model
 
 
 def _resolve_preferences(
     session: Session | None,
+    provider: str | None,
     model: str | None,
     permission_mode: str | None,
-) -> tuple[str, str]:
-    """Resolve model and permission mode from CLI flags, saved session state, or defaults."""
+) -> tuple[str, str, str]:
+    """Resolve provider, model, and permission mode.
+
+    Precedence: CLI flags > saved session preferences > settings.json defaults.
+    The saved/flag model may carry its provider as ``provider/model``; the bare
+    fallback provider is ``mock`` (usable without any settings entry).
+    """
     saved = session.preferences if session is not None else None
-    resolved_model = model or (saved or {}).get("model") or DEFAULT_MODEL
+    saved_model = (saved or {}).get("model") or ""
+    saved_provider = ""
+
+    if "/" in saved_model and not model:
+        saved_provider, _, saved_model = saved_model.partition("/")
+
+    settings_provider, settings_model = _settings_default_pair()
+
+    resolved_provider = provider or saved_provider or settings_provider or "mock"
+    resolved_model = model or saved_model or settings_model
     resolved_mode = (
         permission_mode or (saved or {}).get("permission_mode") or DEFAULT_PERMISSION_MODE
     )
     if resolved_mode not in PERMISSION_MODES:
         resolved_mode = DEFAULT_PERMISSION_MODE
-    return resolved_model, resolved_mode
+    return resolved_provider, resolved_model, resolved_mode
 
 
 def _bind_session_preferences(state: RuntimeState, session: Session) -> None:
-    """Persist ``state`` preferences into ``session`` on change and write the initial value."""
+    """Persist ``state`` preferences into ``session`` on change and write the initial value.
+
+    The model is stored as ``provider/model`` so the provider survives resumes.
+    """
     state.on_preferences_changed = lambda: session.save_preferences(
         permission_mode=state.permission_mode,
-        model=state.model,
+        model=f"{state.provider}/{state.model}",
     )
-    session.save_preferences(permission_mode=state.permission_mode, model=state.model)
+    session.save_preferences(
+        permission_mode=state.permission_mode,
+        model=f"{state.provider}/{state.model}",
+    )
 
 
 def render_header(cwd: Path, provider: str, model: str, base_url: str | None) -> None:
@@ -276,7 +310,7 @@ def _run_oneshot_input(
 def main_command(
     prompt: str = typer.Argument("", help="Prompt to send to the agent."),
     cwd: Path = typer.Option(Path.cwd(), "--cwd", "-C"),
-    provider: str = typer.Option("anthropic", "--provider"),
+    provider: str | None = typer.Option(None, "--provider"),
     model: str | None = typer.Option(None, "--model"),
     base_url: str | None = typer.Option(None, "--base-url"),
     max_steps: int = typer.Option(0, "--max-steps", help="Maximum steps per turn (0 = unlimited)."),
@@ -301,7 +335,9 @@ def main_command(
     """Run ``agent-code`` in one-shot mode (when ``prompt`` is given) or interactive REPL mode."""
     resolved_cwd = cwd.resolve()
     session = _resolve_session(resolved_cwd, continue_latest=continue_, resume_id=resume)
-    resolved_model, resolved_permission_mode = _resolve_preferences(session, model, permission_mode)
+    resolved_provider, resolved_model, resolved_permission_mode = _resolve_preferences(
+        session, provider, model, permission_mode
+    )
 
     scheduler = CronScheduler(resolved_cwd)
     slash_registry = default_slash_registry()
@@ -312,7 +348,7 @@ def main_command(
         _run_oneshot_input(
             text,
             cwd=resolved_cwd,
-            provider=provider,
+            provider=resolved_provider,
             model=resolved_model,
             base_url=base_url,
             max_steps=max_steps,
@@ -326,13 +362,13 @@ def main_command(
         return
 
     active_session = session or Session.create(resolved_cwd)
-    budget = ContextBudget(resolve_window(provider, override=context_window))
+    budget = ContextBudget(resolve_window(resolved_provider, override=context_window))
     if active_session.history:
         budget.reset(estimate_messages_tokens(active_session.history))
     state = RuntimeState(
         permission_mode=resolved_permission_mode,
         model=resolved_model,
-        provider=provider,
+        provider=resolved_provider,
         scheduler=scheduler,
         context_budget=budget,
     )
@@ -373,7 +409,7 @@ def main_command(
         )
 
     initial_output = build_banner(
-        resolved_cwd, provider, resolved_model, base_url, gutter=BLOCK_GUTTER
+        resolved_cwd, resolved_provider, resolved_model, base_url, gutter=BLOCK_GUTTER
     )
     run_interactive_shell(
         state,

@@ -4,16 +4,15 @@ The canonical format *is* the Anthropic wire format, so this adapter is mostly a
 pass-through: it maps the shared provider seam onto the official SDK, applies the
 thinking budget, and normalizes SDK events into ModelStreamEvent. The SDK stays —
 it tracks protocol changes (thinking variants, caching, stop reasons) fastest and
-already provides retry/timeout handling.
+already provides retry/timeout handling. Auth and endpoint are resolved by the
+registry from settings.json; the adapter takes them as constructor arguments.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -33,16 +32,6 @@ from ..types import ToolCall
 _REQUEST_CONNECT_TIMEOUT_S = 10.0
 _REQUEST_READ_TIMEOUT_S = 600.0
 _REQUEST_MAX_RETRIES = 2
-
-
-def _load_claude_settings() -> dict[str, str]:
-    """Read environment variables from the ``env`` block of ``~/.claude/settings.json``."""
-    settings_path = Path.home() / ".claude" / "settings.json"
-    try:
-        data = json.loads(settings_path.read_text(encoding="utf-8", errors="replace"))
-        return data.get("env", {})
-    except (FileNotFoundError, json.JSONDecodeError, PermissionError, UnicodeError):
-        return {}
 
 
 def _to_anthropic_tools(tools: list[Any]) -> list[dict[str, Any]]:
@@ -136,7 +125,13 @@ def _translate_sdk_delta(event: Any) -> ModelStreamEvent | None:
 
 
 class AnthropicProvider:
-    """Anthropic-compatible streaming model provider (targets DeepSeek by default)."""
+    """Anthropic-compatible streaming model provider.
+
+    Auth and endpoint come from the caller (the registry resolves settings.json);
+    the adapter itself only takes the resolved values. A ``base_url`` of None
+    falls back to ``ANTHROPIC_BASE_URL`` in the process environment, else the
+    DeepSeek Anthropic-compatible endpoint.
+    """
 
     constraints = ProtocolConstraints(
         provider="anthropic",
@@ -149,18 +144,11 @@ class AnthropicProvider:
         max_tokens: int = 4096,
         base_url: str | None = None,
         thinking_budget: int | None = 1024,
+        api_key: str = "",
     ) -> None:
-        claude_env = _load_claude_settings()
-        api_key = (
-            claude_env.get("ANTHROPIC_AUTH_TOKEN")
-            or claude_env.get("ANTHROPIC_API_KEY")
-            or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-            or os.environ.get("ANTHROPIC_API_KEY")
-        )
         if not api_key:
             raise RuntimeError(
-                "ANTHROPIC_AUTH_TOKEN is not set. Set it first, e.g. "
-                "export ANTHROPIC_AUTH_TOKEN='sk-...'"
+                "AnthropicProvider requires an api_key; resolve one via the registry."
             )
 
         self.model = model
@@ -168,7 +156,6 @@ class AnthropicProvider:
         self.thinking_budget = thinking_budget
         self.base_url = (
             base_url
-            or claude_env.get("ANTHROPIC_BASE_URL")
             or os.environ.get("ANTHROPIC_BASE_URL")
             or "https://api.deepseek.com/anthropic"
         )

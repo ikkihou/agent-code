@@ -18,15 +18,18 @@ from .base import (
 )
 from .config import (
     ProviderConfig,
+    Settings,
     default_config_path,
-    load_config,
+    get_provider,
+    load_settings,
+    reset_settings_cache,
     resolve_api_key,
+    settings_env_value,
 )
 from .mock import MockProvider
 from .protocols.anthropic_messages import (
     AnthropicProvider,
     _content_block_to_dict,
-    _load_claude_settings,
     _to_model_response,
     _translate_sdk_delta,
 )
@@ -44,45 +47,59 @@ __all__ = [
     "AnthropicProvider",
     "create_provider",
     "ProviderConfig",
+    "Settings",
     "default_config_path",
-    "load_config",
+    "get_provider",
+    "load_settings",
+    "reset_settings_cache",
     "resolve_api_key",
+    "settings_env_value",
     "_ABORT_POLL_S",
     "_to_model_response",
     "_content_block_to_dict",
     "_translate_sdk_delta",
-    "_load_claude_settings",
 ]
 
 
 def create_provider(
     name: str,
-    model: str,
+    model: str | None = None,
     base_url: str | None = None,
 ) -> ModelProvider:
-    """Instantiate a ModelProvider by name via the registry.
+    """Instantiate a ModelProvider for a provider declared in the settings file.
 
-    ``name`` is a provider key (``anthropic``, ``openai``, ``google``, ``deepseek``,
-    ``mock``, or a custom entry from ``~/.config/agent-code/llm.json``). ``model``
-    selects the model; ``base_url`` overrides the configured endpoint.
+    ``name`` must be a key under ``providers`` in ``~/.config/agent-code/settings.json``
+    (or ``mock`` for tests); anything else is rejected. ``model`` selects a model from
+    that provider's catalog; ``base_url`` overrides the configured endpoint.
     """
     if name == "mock":
         return MockProvider()
-    from .registry import (
-        BUILTIN_PROVIDER_CONFIGS,
-        ProviderBuildError,
-        create_provider_from_config,
-    )
+    from .registry import ProviderBuildError, create_provider_from_config
 
-    configs = load_config(builtin=BUILTIN_PROVIDER_CONFIGS)
-    config = configs.get(name)
+    config = get_provider(name)
     if config is None:
-        raise ValueError(f"unknown provider: {name}")
-    if model:
-        config.default_model = model
-    if base_url:
-        config.base_url = base_url
+        raise ValueError(
+            f"unknown provider: {name} (declare it under 'providers' in "
+            f"{default_config_path()})"
+        )
+    config = _with_overrides(config, model, base_url)
     try:
         return create_provider_from_config(config)
     except ProviderBuildError as exc:
         raise RuntimeError(str(exc)) from None
+
+
+def _with_overrides(
+    config: ProviderConfig,
+    model: str | None,
+    base_url: str | None,
+) -> ProviderConfig:
+    """Apply per-call model and endpoint overrides to a configured provider."""
+    from dataclasses import replace
+
+    merged = replace(config)
+    if model:
+        merged.default_model = model
+    if base_url:
+        merged.base_url = base_url
+    return merged

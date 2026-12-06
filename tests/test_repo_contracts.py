@@ -12,6 +12,8 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from agent_code import permissions
 from agent_code.fs_safety import DEFAULT_MAX_CHARS, DEFAULT_SKIP_DIRS, MAX_READ_BYTES
 from agent_code.memory import (
@@ -421,55 +423,64 @@ def test_llm_package_layering() -> None:
 # ---- LLM configuration contract ----------------------------------------------
 
 
-def test_llm_config_schema_and_auth_chain() -> None:
+def test_llm_config_schema_and_auth_chain(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Config schema and auth resolution order are the executable contract.
 
-    ``protocol`` must always be explicit (never inferred from the provider name),
-    and auth resolves plaintext -> named env var -> vendor default env var.
+    ``~/.config/agent-code/settings.json`` is the only source: providers not
+    declared there do not exist, there are no built-in provider defaults, and
+    auth resolves plaintext -> api_key_env (settings env block, then process env).
     """
-    from agent_code.llm.config import ProviderConfig, load_config, resolve_api_key
+    from agent_code.llm import config as llm_config
+    from agent_code.llm.config import ProviderConfig, load_settings, resolve_api_key
 
-    builtin = {
-        "vendor": ProviderConfig(
-            name="vendor",
-            protocol="openai-completions",
-            base_url="https://vendor.example/v1",
-            api_key_env="VENDOR_KEY",
-            models=["m1"],
-            default_model="m1",
-            context_window=65536,
-        )
-    }
+    monkeypatch.setenv("HOME", str(tmp_path))
+    llm_config.reset_settings_cache()
 
-    # Explicit protocol override is honored; omitted fields keep builtin defaults.
-    import json as _json
-    import tempfile as _tempfile
-
-    with _tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "llm.json"
-        path.write_text(
-            _json.dumps(
-                {
-                    "providers": {
-                        "vendor": {"protocol": "openai-responses"},
-                        "custom": {
-                            "protocol": "openai-completions",
-                            "base_url": "http://localhost:8000/v1",
-                            "api_key": "none",
-                        },
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-        configs = load_config(path=path, builtin=builtin)
-
-    assert configs["vendor"].protocol == "openai-responses"
-    assert configs["vendor"].base_url == "https://vendor.example/v1"
-    assert configs["custom"].protocol == "openai-completions"
-
-    # Auth chain: plaintext beats env.
-    cfg = ProviderConfig(
-        name="vendor", protocol="openai-completions", base_url="", api_key="plain"
+    config_dir = tmp_path / ".config" / "agent-code"
+    config_dir.mkdir(parents=True)
+    (config_dir / "settings.json").write_text(
+        json.dumps(
+            {
+                "env": {"VENDOR_KEY": "sk-settings"},
+                "default_provider": "vendor",
+                "providers": {
+                    "vendor": {
+                        "protocol": "openai-completions",
+                        "base_url": "https://vendor.example/v1",
+                        "api_key_env": "VENDOR_KEY",
+                        "models": ["m1", "m2"],
+                        "default_model": "m1",
+                        "context_window": 65536,
+                    },
+                    "custom": {
+                        "protocol": "openai-completions",
+                        "base_url": "http://localhost:8000/v1",
+                        "api_key": "none",
+                        "models": ["Q"],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
     )
-    assert resolve_api_key(cfg) == "plain"
+
+    settings = load_settings(home=tmp_path)
+    assert settings.default_provider == "vendor"
+    assert set(settings.providers) == {"vendor", "custom"}  # nothing else exists
+    vendor = settings.providers["vendor"]
+    assert vendor.protocol == "openai-completions"
+    assert vendor.base_url == "https://vendor.example/v1"
+    assert vendor.default_model == "m1"
+    assert vendor.context_window == 65536
+
+    # Auth chain: plaintext beats api_key_env; env resolves from the settings env block.
+    assert resolve_api_key(vendor) == "sk-settings"
+    custom = settings.providers["custom"]
+    assert resolve_api_key(custom) == "none"
+
+    # An undeclared provider resolves no key and no config.
+    undeclared = ProviderConfig(name="ghost", protocol="openai-completions", base_url="")
+    assert resolve_api_key(undeclared) is None
+    assert llm_config.get_provider("ghost") is None
+
+    llm_config.reset_settings_cache()
