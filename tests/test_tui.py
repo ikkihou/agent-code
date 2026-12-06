@@ -1664,7 +1664,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
             self.calls = 0
             self.seen_messages: list[list[dict[str, object]]] = []
 
-        def complete_stream(
+        async def complete_stream(
             self,
             messages: list[dict[str, object]],
             tools: list[object] | None = None,
@@ -1699,13 +1699,15 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
     app = _make_app(tmp_path)
 
     def _run_turn(line: str, wire: Wire) -> None:
-        run_agent(
-            line,
-            provider,
-            default_tools(),
-            app._state,
-            cwd=tmp_path,
-            wire=wire,
+        asyncio.run(
+            run_agent(
+                line,
+                provider,
+                default_tools(),
+                app._state,
+                cwd=tmp_path,
+                wire=wire,
+            )
         )
 
     app._run_turn = _run_turn

@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
-import queue
-import threading
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from anthropic import Anthropic
+import httpx
+from anthropic import AsyncAnthropic
 
 from .context import TokenUsage, estimate_messages_tokens
+
+_ABORT_POLL_S = 0.05
+_REQUEST_CONNECT_TIMEOUT_S = 10.0
+_REQUEST_READ_TIMEOUT_S = 600.0
+_REQUEST_MAX_RETRIES = 2
 
 
 @dataclass
@@ -50,8 +55,6 @@ class CancellationSignal(Protocol):
 
     def is_set(self) -> bool: ...
 
-    def wait(self, timeout: float | None = None) -> bool: ...
-
 
 class ModelRequestAborted(RuntimeError):
     """Raised when an in-flight model request is cancelled by the user."""
@@ -67,7 +70,10 @@ class ModelStreamEvent:
 
 
 class ModelProvider(Protocol):
-    """Streaming completion interface consumed by the agent loop."""
+    """Streaming completion interface consumed by the agent loop.
+
+    Providers must not be cached across event loops; construct one per turn.
+    """
 
     def complete_stream(
         self,
@@ -76,7 +82,7 @@ class ModelProvider(Protocol):
         system: str | None = None,
         *,
         signal: CancellationSignal | None = None,
-    ) -> Iterator[ModelStreamEvent]: ...
+    ) -> AsyncIterator[ModelStreamEvent]: ...
 
 
 def _load_claude_settings() -> dict[str, str]:
@@ -167,32 +173,12 @@ def _to_model_response(response: Any) -> ModelResponse:
     )
 
 
-def _completed_response(events: Iterator[ModelStreamEvent]) -> ModelResponse:
+async def _completed_response(events: AsyncIterator[ModelStreamEvent]) -> ModelResponse:
     """Consume a stream and return its final completed ModelResponse."""
-    for event in events:
+    async for event in events:
         if event.type == "completed" and event.response is not None:
             return event.response
     raise RuntimeError("provider stream ended without a completed response")
-
-
-def _start_stream_reader(
-    stream: Any,
-) -> tuple[queue.Queue[tuple[str, Any]], threading.Thread]:
-    """Spawn a daemon thread that reads SDK stream events into a pollable queue."""
-    events: queue.Queue[tuple[str, Any]] = queue.Queue()
-
-    def read_stream() -> None:
-        try:
-            for event in stream:
-                events.put(("event", event))
-        except Exception as exc:
-            events.put(("error", exc))
-        finally:
-            events.put(("done", None))
-
-    reader = threading.Thread(target=read_stream, name="model-stream-reader", daemon=True)
-    reader.start()
-    return events, reader
 
 
 def _translate_sdk_delta(event: Any) -> ModelStreamEvent | None:
@@ -210,23 +196,23 @@ def _translate_sdk_delta(event: Any) -> ModelStreamEvent | None:
 class MockProvider:
     """Deterministic in-memory model provider for local testing."""
 
-    def complete(
+    async def complete(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
     ) -> ModelResponse:
-        """Return a synchronous completion from the mock stream."""
-        return _completed_response(self.complete_stream(messages, tools, system))
+        """Return a completion by consuming the mock stream."""
+        return await _completed_response(self.complete_stream(messages, tools, system))
 
-    def complete_stream(
+    async def complete_stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
         *,
         signal: CancellationSignal | None = None,
-    ) -> Iterator[ModelStreamEvent]:
+    ) -> AsyncIterator[ModelStreamEvent]:
         """Yield a canned text delta and completed response with deterministic token usage."""
         if signal is not None and signal.is_set():
             raise ModelRequestAborted()
@@ -272,7 +258,17 @@ class AnthropicProvider:
             or os.environ.get("ANTHROPIC_BASE_URL")
             or "https://api.deepseek.com/anthropic"
         )
-        self.client = Anthropic(api_key=api_key, base_url=self.base_url)
+        self.client = AsyncAnthropic(
+            api_key=api_key,
+            base_url=self.base_url,
+            timeout=httpx.Timeout(
+                connect=_REQUEST_CONNECT_TIMEOUT_S,
+                read=_REQUEST_READ_TIMEOUT_S,
+                write=_REQUEST_CONNECT_TIMEOUT_S,
+                pool=_REQUEST_CONNECT_TIMEOUT_S,
+            ),
+            max_retries=_REQUEST_MAX_RETRIES,
+        )
 
     def _build_request_kwargs(
         self,
@@ -296,47 +292,43 @@ class AnthropicProvider:
                 kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
         return kwargs
 
-    def complete(
+    async def complete(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
     ) -> ModelResponse:
-        """Run a blocking completion by consuming ``complete_stream``."""
-        return _completed_response(self.complete_stream(messages, tools, system))
+        """Run a completion by consuming ``complete_stream``."""
+        return await _completed_response(self.complete_stream(messages, tools, system))
 
-    def complete_stream(
+    async def complete_stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
         *,
         signal: CancellationSignal | None = None,
-    ) -> Iterator[ModelStreamEvent]:
-        """Stream deltas on a background reader thread so abort signals interrupt stalled reads."""
+    ) -> AsyncIterator[ModelStreamEvent]:
+        """Stream deltas on the running event loop, aborting within one poll interval."""
         if signal is not None and signal.is_set():
             raise ModelRequestAborted()
 
         kwargs = self._build_request_kwargs(messages, tools, system)
-        with self.client.messages.stream(**kwargs) as stream:
-            events, reader = _start_stream_reader(stream)
-            try:
+        try:
+            async with self.client.messages.stream(**kwargs) as stream:
                 while True:
                     if signal is not None and signal.is_set():
                         raise ModelRequestAborted()
                     try:
-                        kind, payload = events.get(timeout=0.05)
-                    except queue.Empty:
+                        event = await asyncio.wait_for(
+                            stream.__anext__(), timeout=_ABORT_POLL_S
+                        )
+                    except asyncio.TimeoutError:
                         continue
-
-                    if kind == "done":
+                    except StopAsyncIteration:
                         break
-                    if kind == "error":
-                        if signal is not None and signal.is_set():
-                            raise ModelRequestAborted() from None
-                        raise payload
 
-                    stream_event = _translate_sdk_delta(payload)
+                    stream_event = _translate_sdk_delta(event)
                     if stream_event is not None:
                         yield stream_event
 
@@ -347,15 +339,12 @@ class AnthropicProvider:
                     type="completed",
                     response=_to_model_response(stream.get_final_message()),
                 )
-            except ModelRequestAborted:
-                raise
-            except Exception:
-                if signal is not None and signal.is_set():
-                    raise ModelRequestAborted() from None
-                raise
-            finally:
-                stream.close()
-                reader.join(timeout=0.1)
+        except ModelRequestAborted:
+            raise
+        except Exception:
+            if signal is not None and signal.is_set():
+                raise ModelRequestAborted() from None
+            raise
 
 
 def create_provider(

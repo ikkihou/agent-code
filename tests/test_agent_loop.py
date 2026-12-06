@@ -71,7 +71,7 @@ class _RecordingMockProvider(MockProvider):
         self.compactions_before_call: list[int] = []
         self.request_lengths: list[int] = []
 
-    def complete_stream(
+    async def complete_stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
@@ -82,7 +82,8 @@ class _RecordingMockProvider(MockProvider):
         self.calls += 1
         self.compactions_before_call.append(_compaction_count(self._sink))
         self.request_lengths.append(len(messages))
-        yield from super().complete_stream(messages, tools, system, signal=signal)
+        async for event in super().complete_stream(messages, tools, system, signal=signal):
+            yield event
 
 
 class _ToolThenFinalMockProvider(MockProvider):
@@ -100,7 +101,7 @@ class _ToolThenFinalMockProvider(MockProvider):
         self.compactions_before_call: list[int] = []
         self.request_lengths: list[int] = []
 
-    def complete_stream(
+    async def complete_stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
@@ -133,7 +134,7 @@ class _ToolThenFinalMockProvider(MockProvider):
 
 
 class _NoUsageProvider:
-    def complete_stream(
+    async def complete_stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
@@ -151,7 +152,7 @@ class _NoUsageTwoTurnProvider:
         self._budget = budget
         self.estimates: list[int] = []
 
-    def complete_stream(
+    async def complete_stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
@@ -167,7 +168,7 @@ class _NoUsageTwoTurnProvider:
         yield ModelStreamEvent(type="completed", response=response)
 
 
-def test_loop_compacts_before_the_first_request_when_history_is_seeded(tmp_path: Path) -> None:
+async def test_loop_compacts_before_the_first_request_when_history_is_seeded(tmp_path: Path) -> None:
     """A fresh/resumed session with long history must compact before sending anything."""
     session = Session.create(tmp_path)
     history = _padded_history(count=30, chars=400)
@@ -182,7 +183,7 @@ def test_loop_compacts_before_the_first_request_when_history_is_seeded(tmp_path:
     wire, sink = _collecting_wire()
     provider = _RecordingMockProvider(sink)
 
-    result = run_agent(
+    result = await run_agent(
         "next request",
         provider,
         _test_tools(),
@@ -207,7 +208,7 @@ def test_loop_compacts_before_the_first_request_when_history_is_seeded(tmp_path:
     assert history[2] not in result.messages
 
 
-def test_shared_budget_recompacts_at_the_start_of_each_turn(tmp_path: Path) -> None:
+async def test_shared_budget_recompacts_at_the_start_of_each_turn(tmp_path: Path) -> None:
     """The REPL shape: one Session + RuntimeState/budget reused across run_agent calls.
 
     Compaction rewrites only the local list, so the next turn reloads the full
@@ -228,7 +229,7 @@ def test_shared_budget_recompacts_at_the_start_of_each_turn(tmp_path: Path) -> N
     wire, sink = _collecting_wire()
     provider = _RecordingMockProvider(sink)
 
-    run_agent(
+    await run_agent(
         "turn one",
         provider,
         _test_tools(),
@@ -242,7 +243,7 @@ def test_shared_budget_recompacts_at_the_start_of_each_turn(tmp_path: Path) -> N
     assert budget.compactions == 1
     full_history_len = len(session.history)
 
-    run_agent(
+    await run_agent(
         "turn two",
         provider,
         _test_tools(),
@@ -260,7 +261,7 @@ def test_shared_budget_recompacts_at_the_start_of_each_turn(tmp_path: Path) -> N
     assert _compaction_count(sink) == 2
 
 
-def test_loop_compacts_once_when_usage_crosses_the_threshold(tmp_path: Path) -> None:
+async def test_loop_compacts_once_when_usage_crosses_the_threshold(tmp_path: Path) -> None:
     session = Session.create(tmp_path)
     # Seeded ratio is ~76% (< 80%); the first usage report plus the tool result crosses.
     history = _padded_history(count=20, chars=1200)
@@ -275,7 +276,7 @@ def test_loop_compacts_once_when_usage_crosses_the_threshold(tmp_path: Path) -> 
     wire, sink = _collecting_wire()
     provider = _ToolThenFinalMockProvider(sink, tool_text="y" * 1500)
 
-    result = run_agent(
+    result = await run_agent(
         "next request",
         provider,
         _test_tools(),
@@ -313,13 +314,13 @@ def test_loop_compacts_once_when_usage_crosses_the_threshold(tmp_path: Path) -> 
     assert provider.request_lengths[1] < provider.request_lengths[0]
 
 
-def test_loop_without_usage_accumulates_heuristic_estimates(tmp_path: Path) -> None:
+async def test_loop_without_usage_accumulates_heuristic_estimates(tmp_path: Path) -> None:
     """With no usage report, the chars/4 estimate still grows across requests."""
     budget = ContextBudget(window_tokens=10000, compact_threshold=0.8, reserve_tokens=0)
     provider = _NoUsageTwoTurnProvider(budget)
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "x" * 4000,
         provider,
         _test_tools(),
@@ -340,13 +341,13 @@ def test_loop_without_usage_accumulates_heuristic_estimates(tmp_path: Path) -> N
     assert not [event for event in sink.events if isinstance(event, ContextCompacted)]
 
 
-def test_loop_skips_compaction_when_no_safe_boundary_exists(tmp_path: Path) -> None:
+async def test_loop_skips_compaction_when_no_safe_boundary_exists(tmp_path: Path) -> None:
     # The seed alone pushes past the threshold, but a single message has no safe
     # middle to summarize: emit a warning and keep going instead of crashing.
     budget = ContextBudget(window_tokens=1000, compact_threshold=0.5, reserve_tokens=0)
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "x" * 4000,
         _NoUsageProvider(),
         _test_tools(),
@@ -375,7 +376,7 @@ def test_context_compacted_event_renders_one_dim_line() -> None:
     assert "[dim]" not in chunks[0].text
 
 
-def test_run_agent_has_no_step_cap_by_default_for_long_horizon_tasks(tmp_path: Path) -> None:
+async def test_run_agent_has_no_step_cap_by_default_for_long_horizon_tasks(tmp_path: Path) -> None:
     """By default (max_steps=None), run_agent runs >20 distinct tool steps until completion."""
 
     class _LongHorizonProvider:
@@ -383,7 +384,7 @@ def test_run_agent_has_no_step_cap_by_default_for_long_horizon_tasks(tmp_path: P
             self.total_tool_steps = total_tool_steps
             self.calls = 0
 
-        def complete_stream(
+        async def complete_stream(
             self,
             messages: list[dict[str, Any]],
             tools: list[Any] | None = None,
@@ -411,7 +412,7 @@ def test_run_agent_has_no_step_cap_by_default_for_long_horizon_tasks(tmp_path: P
             yield ModelStreamEvent(type="completed", response=response)
 
     provider = _LongHorizonProvider(total_tool_steps=25)
-    result = run_agent(
+    result = await run_agent(
         "run a 25-step task",
         provider,
         _test_tools(),
@@ -423,7 +424,7 @@ def test_run_agent_has_no_step_cap_by_default_for_long_horizon_tasks(tmp_path: P
     assert provider.calls == 26
 
 
-def test_run_agent_stops_infinite_identical_tool_call_loops_and_keeps_roles_alternating(
+async def test_run_agent_stops_infinite_identical_tool_call_loops_and_keeps_roles_alternating(
     tmp_path: Path,
 ) -> None:
     """Repeating the exact same tool call warns on the 3rd repeat and stops on the 4th,
@@ -434,7 +435,7 @@ def test_run_agent_stops_infinite_identical_tool_call_loops_and_keeps_roles_alte
             self.calls = 0
             self.seen_messages: list[list[dict[str, Any]]] = []
 
-        def complete_stream(
+        async def complete_stream(
             self,
             messages: list[dict[str, Any]],
             tools: list[Any] | None = None,
@@ -460,7 +461,7 @@ def test_run_agent_stops_infinite_identical_tool_call_loops_and_keeps_roles_alte
 
     session = Session.create(tmp_path)
     provider = _StuckProvider()
-    result = run_agent(
+    result = await run_agent(
         "loop forever",
         provider,
         _test_tools(),
@@ -478,7 +479,7 @@ def test_run_agent_stops_infinite_identical_tool_call_loops_and_keeps_roles_alte
     assert session.history[-1]["role"] == "assistant"
 
 
-def test_run_agent_injects_promoted_steer_prompt_after_tool_batch(tmp_path: Path) -> None:
+async def test_run_agent_injects_promoted_steer_prompt_after_tool_batch(tmp_path: Path) -> None:
     """When a queued prompt is promoted to steer during a tool step, run_agent emits
     PromptEcho after ToolCallCompleted and appends a text block to the tool_result user message."""
     state = RuntimeState(provider="mock")
@@ -488,7 +489,7 @@ def test_run_agent_injects_promoted_steer_prompt_after_tool_batch(tmp_path: Path
             self.calls = 0
             self.seen_messages: list[list[dict[str, Any]]] = []
 
-        def complete_stream(
+        async def complete_stream(
             self,
             messages: list[dict[str, Any]],
             tools: list[Any] | None = None,
@@ -520,7 +521,7 @@ def test_run_agent_injects_promoted_steer_prompt_after_tool_batch(tmp_path: Path
     wire, sink = _collecting_wire()
     provider = _SteeredToolProvider()
 
-    result = run_agent(
+    result = await run_agent(
         "start plan A",
         provider,
         _test_tools(),
@@ -553,7 +554,7 @@ def test_run_agent_injects_promoted_steer_prompt_after_tool_batch(tmp_path: Path
     assert any("switch to plan B full text" in t for t in replayed_texts)
 
 
-def test_run_agent_injects_promoted_steer_prompt_after_prose_step(tmp_path: Path) -> None:
+async def test_run_agent_injects_promoted_steer_prompt_after_prose_step(tmp_path: Path) -> None:
     """If the user promotes a steer prompt while a prose-only step is streaming,
     run_agent appends the steered user prompt and continues the loop instead of stopping."""
     state = RuntimeState(provider="mock")
@@ -563,7 +564,7 @@ def test_run_agent_injects_promoted_steer_prompt_after_prose_step(tmp_path: Path
             self.calls = 0
             self.seen_messages: list[list[dict[str, Any]]] = []
 
-        def complete_stream(
+        async def complete_stream(
             self,
             messages: list[dict[str, Any]],
             tools: list[Any] | None = None,
@@ -584,7 +585,7 @@ def test_run_agent_injects_promoted_steer_prompt_after_prose_step(tmp_path: Path
     wire, sink = _collecting_wire()
     provider = _SteeredProseProvider()
 
-    result = run_agent(
+    result = await run_agent(
         "explain x",
         provider,
         _test_tools(),
@@ -599,14 +600,14 @@ def test_run_agent_injects_promoted_steer_prompt_after_prose_step(tmp_path: Path
     assert any(isinstance(e, PromptEcho) and e.text == "also check edge cases" for e in sink.events)
 
 
-def test_run_agent_leaves_unpromoted_input_queue_for_next_turn(tmp_path: Path) -> None:
+async def test_run_agent_leaves_unpromoted_input_queue_for_next_turn(tmp_path: Path) -> None:
     """Prompts in input_queue that have not been promoted via promote_to_steer()
     remain queued for the next turn rather than being consumed mid-turn."""
     state = RuntimeState(provider="mock")
     state.enqueue_input("next turn task")
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "current turn task",
         _NoUsageProvider(),
         _test_tools(),

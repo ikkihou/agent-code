@@ -86,7 +86,7 @@ class _FragmentedProvider:
         self.chunks = chunks
         self.final_text = final_text
 
-    def complete_stream(
+    async def complete_stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
@@ -108,7 +108,7 @@ class _SequenceProvider:
     def __init__(self, responses: list[ModelResponse]) -> None:
         self._responses = list(responses)
 
-    def complete_stream(
+    async def complete_stream(
         self,
         messages: list[dict[str, Any]],
         tools: list[Any] | None = None,
@@ -125,7 +125,7 @@ class _SequenceProvider:
 # ---- run_agent -> wire event stream ----------------------------------------
 
 
-def test_run_agent_streaming_reaches_wire_as_text_delta(tmp_path: Path) -> None:
+async def test_run_agent_streaming_reaches_wire_as_text_delta(tmp_path: Path) -> None:
     final_text = "First line complete\n\n- **Ability**: can read, generate and process text"
     provider = _FragmentedProvider(
         ["First line", " complete\n\n- **Abi", "lity**: can read, ", "generate and process text"],
@@ -133,7 +133,7 @@ def test_run_agent_streaming_reaches_wire_as_text_delta(tmp_path: Path) -> None:
     )
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "introduce yourself",
         provider,
         ToolRegistry(),
@@ -148,11 +148,11 @@ def test_run_agent_streaming_reaches_wire_as_text_delta(tmp_path: Path) -> None:
     assert "".join(sink.texts()) == final_text
 
 
-def test_run_agent_streams_thinking_before_text(tmp_path: Path) -> None:
+async def test_run_agent_streams_thinking_before_text(tmp_path: Path) -> None:
     """Extended thinking reaches the wire ahead of the visible answer, in stream order."""
 
     class _ThinkingProvider:
-        def complete_stream(
+        async def complete_stream(
             self,
             messages: list[dict[str, Any]],
             tools: list[Any] | None = None,
@@ -167,7 +167,7 @@ def test_run_agent_streams_thinking_before_text(tmp_path: Path) -> None:
 
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "what is 6*7?",
         _ThinkingProvider(),
         ToolRegistry(),
@@ -211,7 +211,7 @@ def test_wire_sync_sink_flushes_each_send() -> None:
     assert flat[1].text == "del" and flat[2].text == "ta"
 
 
-def test_run_agent_retries_empty_completion_once(tmp_path: Path) -> None:
+async def test_run_agent_retries_empty_completion_once(tmp_path: Path) -> None:
     """An empty completion (no text, no tool calls) should retry once instead of finishing."""
     provider = _SequenceProvider(
         [
@@ -221,7 +221,7 @@ def test_run_agent_retries_empty_completion_once(tmp_path: Path) -> None:
     )
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "hi",
         provider,
         ToolRegistry(),
@@ -234,7 +234,7 @@ def test_run_agent_retries_empty_completion_once(tmp_path: Path) -> None:
     assert any("continue: empty response" in e.text for e in sink.events if isinstance(e, Line))
 
 
-def test_run_agent_marks_final_empty_after_retries_exhausted(tmp_path: Path) -> None:
+async def test_run_agent_marks_final_empty_after_retries_exhausted(tmp_path: Path) -> None:
     """When retries are exhausted and the response is still empty, mark it explicitly
     instead of going silent with an empty final."""
     provider = _SequenceProvider(
@@ -246,7 +246,7 @@ def test_run_agent_marks_final_empty_after_retries_exhausted(tmp_path: Path) -> 
     )
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "hi",
         provider,
         ToolRegistry(),
@@ -259,7 +259,7 @@ def test_run_agent_marks_final_empty_after_retries_exhausted(tmp_path: Path) -> 
     assert any("final: (empty response)" in e.text for e in sink.events if isinstance(e, Line))
 
 
-def test_run_agent_continues_after_max_tokens_truncation(tmp_path: Path) -> None:
+async def test_run_agent_continues_after_max_tokens_truncation(tmp_path: Path) -> None:
     """With stop_reason == "max_tokens", a truncated reply must not count as complete;
     continue once instead."""
     provider = _SequenceProvider(
@@ -270,7 +270,7 @@ def test_run_agent_continues_after_max_tokens_truncation(tmp_path: Path) -> None
     )
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "hi",
         provider,
         ToolRegistry(),
@@ -283,12 +283,12 @@ def test_run_agent_continues_after_max_tokens_truncation(tmp_path: Path) -> None
     assert any("continue: max_tokens" in e.text for e in sink.events if isinstance(e, Line))
 
 
-def test_run_agent_recovers_final_from_streamed_text(tmp_path: Path) -> None:
+async def test_run_agent_recovers_final_from_streamed_text(tmp_path: Path) -> None:
     """When the final message lacks a text block, rebuild final from the text that was
     actually streamed."""
 
     class _StreamOnlyProvider:
-        def complete_stream(
+        async def complete_stream(
             self,
             messages: list[dict[str, Any]],
             tools: list[Any] | None = None,
@@ -302,7 +302,7 @@ def test_run_agent_recovers_final_from_streamed_text(tmp_path: Path) -> None:
 
     wire, sink = _collecting_wire()
 
-    result = run_agent(
+    result = await run_agent(
         "hi",
         _StreamOnlyProvider(),
         ToolRegistry(),

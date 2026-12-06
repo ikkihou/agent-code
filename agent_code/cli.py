@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import threading
@@ -169,17 +170,19 @@ def run_once(
         session.append_transcript(render_user_prompt(prompt))
     wire.send(TurnStarted())
     try:
-        run_agent(
-            prompt,
-            provider,
-            default_tools(),
-            state=state,
-            max_steps=max_steps,
-            cwd=cwd,
-            session=session,
-            system_prompt=system_prompt,
-            wire=wire,
-            budget=budget,
+        asyncio.run(
+            run_agent(
+                prompt,
+                provider,
+                default_tools(),
+                state=state,
+                max_steps=max_steps,
+                cwd=cwd,
+                session=session,
+                system_prompt=system_prompt,
+                wire=wire,
+                budget=budget,
+            )
         )
     finally:
         wire.send(TurnEnded())
@@ -343,18 +346,21 @@ def main_command(
         _bind_session_preferences(state, active_session)
 
     def run_turn(line: str, wire: Wire) -> None:
+        # Fresh provider per turn: providers must not be cached across event loops.
         turn_provider = create_provider(state.provider, state.model, base_url)
-        run_agent(
-            line,
-            turn_provider,
-            tools,
-            state=state,
-            max_steps=max_steps,
-            cwd=resolved_cwd,
-            session=active_session,
-            system_prompt=system_prompt,
-            wire=wire,
-            budget=state.context_budget,
+        asyncio.run(
+            run_agent(
+                line,
+                turn_provider,
+                tools,
+                state=state,
+                max_steps=max_steps,
+                cwd=resolved_cwd,
+                session=active_session,
+                system_prompt=system_prompt,
+                wire=wire,
+                budget=state.context_budget,
+            )
         )
 
     def make_slash_context() -> SlashContext:

@@ -152,7 +152,7 @@ def _maybe_compact_history(
     return compacted
 
 
-def _stream_model_step(
+async def _stream_model_step(
     provider: ModelProvider,
     messages: list[dict[str, Any]],
     tools: ToolRegistry,
@@ -163,7 +163,7 @@ def _stream_model_step(
     """Stream one model completion, forwarding deltas to ``wire`` and returning the response."""
     response: ModelResponse | None = None
     streamed_parts: list[str] = []
-    for event in provider.complete_stream(
+    async for event in provider.complete_stream(
         messages,
         tools.list(),
         system_prompt,
@@ -272,7 +272,7 @@ def _execute_tool_batch(
     return result_blocks
 
 
-def run_agent(
+async def run_agent(
     prompt: str,
     provider: ModelProvider,
     tools: ToolRegistry,
@@ -315,7 +315,7 @@ def run_agent(
         messages = _maybe_compact_history(messages, budget, active_wire, trace)
 
         try:
-            response, streamed_parts = _stream_model_step(
+            response, streamed_parts = await _stream_model_step(
                 provider,
                 messages,
                 tools,

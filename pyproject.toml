@@ -49,9 +49,13 @@ dev = [
     "jupyter>=1.1.1",
     "pyright>=1.1.414",
     "pytest>=9.1.0",
+    "pytest-asyncio>=1.3.0",
     "ruff>=0.16.0",
     "ty>=0.0.107",
 ]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
 
 [tool.ty.environment]
 # Same target as pyright: the repo's requires-python pin, not whatever interpreter

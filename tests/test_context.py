@@ -87,9 +87,9 @@ def test_model_response_without_usage_is_none() -> None:
     assert _to_model_response(raw).usage is None
 
 
-def test_mock_provider_reports_deterministic_usage() -> None:
+async def test_mock_provider_reports_deterministic_usage() -> None:
     messages = [{"role": "user", "content": "x" * 400}]
-    response = MockProvider().complete(messages)
+    response = await MockProvider().complete(messages)
     assert response.usage is not None
     assert response.usage.input_tokens == estimate_messages_tokens(messages) + 50
 

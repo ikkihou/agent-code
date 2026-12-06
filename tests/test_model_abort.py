@@ -1,15 +1,16 @@
-"""Cancellation must not depend on ``stream.close()`` waking a blocked read.
+"""Cancellation must not depend on threads waking a blocked read.
 
-A stalled SSE server leaves the SDK's ``iter_lines()`` blocked even after ``close()``
-returns, which used to pin the worker thread (the REPL spinner stayed on "thinking" and
-Esc did nothing). The provider now consumes the stream on a daemon reader thread and
-polls the abort signal, so the agent loop returns even when the socket read does not.
+A stalled SSE server used to pin the reader thread even after ``close()``; with the
+async provider, ``asyncio.wait_for`` cancels the pending read on abort, so the agent
+loop returns even when the socket read does not.
 """
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
+from collections.abc import AsyncIterator
 from typing import Any, cast
 
 from agent_code.model import AnthropicProvider, ModelRequestAborted
@@ -28,15 +29,24 @@ class _Event:
 
 
 class _StallingStream:
-    """Yields one delta, then blocks in a read that ``close()`` cannot wake."""
+    """Yields one delta, then stalls in a read that only abort can cancel."""
 
     def __init__(self) -> None:
         self.release = threading.Event()
         self.closed = False
 
-    def __iter__(self) -> Any:
-        yield _Event("content_block_delta", _Delta("text_delta", "hello"))
-        self.release.wait(5)
+    def __aiter__(self) -> AsyncIterator[Any]:
+        return self
+
+    def __anext__(self) -> Any:
+        return asyncio.ensure_future(self._next())
+
+    async def _next(self) -> Any:
+        if not getattr(self, "_emitted", False):
+            self._emitted = True
+            return _Event("content_block_delta", _Delta("text_delta", "hello"))
+        await asyncio.to_thread(self.release.wait, 5)
+        raise AssertionError("stalled read should be cancelled by abort, not resumed")
 
     def close(self) -> None:
         self.closed = True
@@ -49,10 +59,10 @@ class _StreamManager:
     def __init__(self, stream: _StallingStream) -> None:
         self._stream = stream
 
-    def __enter__(self) -> _StallingStream:
+    async def __aenter__(self) -> _StallingStream:
         return self._stream
 
-    def __exit__(self, *exc: object) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         self._stream.close()
 
 
@@ -79,31 +89,33 @@ def _provider(stream: _StallingStream) -> AnthropicProvider:
     return provider
 
 
-def test_abort_returns_promptly_when_the_stream_read_stalls() -> None:
+async def test_abort_returns_promptly_when_the_stream_read_stalls() -> None:
     stream = _StallingStream()
     provider = _provider(stream)
     signal = threading.Event()
     aborted = threading.Event()
+    released = threading.Event()
 
-    def consume() -> None:
+    async def consume() -> None:
         try:
-            for event in provider.complete_stream(
+            async for event in provider.complete_stream(
                 [{"role": "user", "content": "hi"}], signal=signal
             ):
                 if event.type == "text_delta":
-                    threading.Timer(0.05, signal.set).start()
+                    # Abort after the first delta lands; the next read is stalled.
+                    loop = asyncio.get_running_loop()
+                    loop.call_later(0.05, signal.set)
+                    loop.call_later(0.05, released.set)
         except ModelRequestAborted:
             aborted.set()
 
-    worker = threading.Thread(target=consume, daemon=True)
     started = time.monotonic()
-    worker.start()
-    worker.join(timeout=2)
+    await asyncio.wait_for(asyncio.create_task(consume()), timeout=2.0)
     stream.release.set()
 
     assert aborted.is_set()
-    assert not worker.is_alive()
     assert time.monotonic() - started < 1.5
+    assert released.is_set()
 
 
 def test_bash_run_sync_aborts_promptly_when_signal_is_set(tmp_path: Any) -> None:
