@@ -18,6 +18,7 @@ from .context import (
 )
 from .fs_safety import SkipPolicy, load_gitignore
 from .hooks import run_event_hooks
+from .llm.transform import _ANTHROPIC_CONSTRAINTS, ProtocolConstraints, transform_messages
 from .llm.types import (
     assistant_message,
     make_text_block,
@@ -167,11 +168,18 @@ async def _stream_model_step(
     state: RuntimeState,
     wire: Wire,
 ) -> tuple[ModelResponse, list[str]]:
-    """Stream one model completion, forwarding deltas to ``wire`` and returning the response."""
+    """Stream one model completion, forwarding deltas to ``wire`` and returning the response.
+
+    History passes through ``transform_messages`` last, so it satisfies the target
+    protocol's constraints regardless of which provider produced each turn.
+    """
+    constraints = getattr(provider, "constraints", None) or _ANTHROPIC_CONSTRAINTS
+    assert isinstance(constraints, ProtocolConstraints)
+    outbound = transform_messages(messages, constraints)
     response: ModelResponse | None = None
     streamed_parts: list[str] = []
     async for event in provider.complete_stream(
-        messages,
+        outbound,
         tools.list(),
         system_prompt,
         signal=state.abort_event,

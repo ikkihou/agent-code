@@ -1,0 +1,135 @@
+"""TransformMessage rule tests: thinking policy, id normalization, orphan compensation."""
+
+from __future__ import annotations
+
+from agent_code.llm.transform import (
+    ProtocolConstraints,
+    orphan_tool_use_ids,
+    transform_messages,
+)
+from agent_code.llm.types import (
+    assistant_message,
+    make_text_block,
+    make_thinking_block,
+    make_tool_result_block,
+    make_tool_use_block,
+    set_provenance,
+    user_message,
+)
+
+NEVER = ProtocolConstraints(replay_thinking="never")
+SAME_MODEL = ProtocolConstraints(
+    replay_thinking="same_model", provider="anthropic", model="m1"
+)
+
+
+def _assistant_with_thinking(provider: str = "anthropic", model: str = "m1") -> dict:
+    message = assistant_message(
+        [
+            make_thinking_block("thought", signature="sig"),
+            make_text_block("answer"),
+        ]
+    )
+    return set_provenance(message, provider, model)
+
+
+class TestThinkingPolicy:
+    def test_never_drops_all_thinking(self) -> None:
+        messages = [_assistant_with_thinking()]
+        out = transform_messages(messages, NEVER)
+        types = [b["type"] for b in out[0]["content"]]
+        assert "thinking" not in types
+        assert out[0]["content"][0]["text"] == "answer"
+
+    def test_same_model_keeps_provenanced_thinking(self) -> None:
+        messages = [_assistant_with_thinking(provider="anthropic", model="m1")]
+        out = transform_messages(messages, SAME_MODEL)
+        thinking = [b for b in out[0]["content"] if b["type"] == "thinking"]
+        assert len(thinking) == 1
+        assert thinking[0]["signature"] == "sig"
+
+    def test_same_model_drops_unprovenanced_thinking(self) -> None:
+        message = assistant_message([make_thinking_block("t", "s"), make_text_block("a")])
+        out = transform_messages([message], SAME_MODEL)
+        assert all(b["type"] != "thinking" for b in out[0]["content"])
+
+    def test_same_model_drops_other_model_thinking(self) -> None:
+        messages = [_assistant_with_thinking(provider="openai", model="gpt")]
+        out = transform_messages(messages, SAME_MODEL)
+        assert all(b["type"] != "thinking" for b in out[0]["content"])
+
+    def test_original_history_not_mutated(self) -> None:
+        messages = [_assistant_with_thinking()]
+        transform_messages(messages, NEVER)
+        assert any(b["type"] == "thinking" for b in messages[0]["content"])
+
+
+class TestIdNormalization:
+    def test_non_compliant_ids_rewritten_consistently(self) -> None:
+        tool_use = {
+            "type": "tool_use",
+            "id": "call abc$123",
+            "name": "bash",
+            "input": {"command": "ls"},
+        }
+        result = make_tool_result_block("call abc$123", "out")
+        messages = [
+            user_message("run"),
+            assistant_message([tool_use]),
+            user_message([result]),
+        ]
+        out = transform_messages(messages, NEVER)
+        use_id = out[1]["content"][0]["id"]
+        result_id = out[2]["content"][0]["tool_use_id"]
+        assert use_id == result_id
+        assert "$" not in use_id and " " not in use_id
+
+    def test_compliant_ids_untouched(self) -> None:
+        tool_use = {"type": "tool_use", "id": "toolu_01", "name": "t", "input": {}}
+        result = make_tool_result_block("toolu_01", "ok")
+        messages = [assistant_message([tool_use]), user_message([result])]
+        out = transform_messages(messages, NEVER)
+        assert out[0]["content"][0]["id"] == "toolu_01"
+        assert out[1]["content"][0]["tool_use_id"] == "toolu_01"
+
+
+class TestOrphanCompensation:
+    def test_orphan_tool_use_gets_synthetic_error(self) -> None:
+        tool_use = {"type": "tool_use", "id": "orphan1", "name": "bash", "input": {}}
+        messages = [user_message("go"), assistant_message([tool_use])]
+        assert orphan_tool_use_ids(messages) == {"orphan1"}
+        out = transform_messages(messages, NEVER)
+        result_msgs = [m for m in out if m.get("role") == "user" and isinstance(m["content"], list)]
+        results = [
+            b
+            for m in result_msgs
+            for b in m["content"]
+            if b.get("type") == "tool_result" and b["tool_use_id"] == "orphan1"
+        ]
+        assert len(results) == 1
+        assert results[0]["is_error"] is True
+
+    def test_answered_tool_use_untouched(self) -> None:
+        tool_use = {"type": "tool_use", "id": "t1", "name": "bash", "input": {}}
+        result = make_tool_result_block("t1", "ok")
+        messages = [assistant_message([tool_use]), user_message([result])]
+        out = transform_messages(messages, NEVER)
+        assert orphan_tool_use_ids(out) == set()
+
+
+class TestRoleMerging:
+    def test_consecutive_user_messages_merged_when_unsupported(self) -> None:
+        constraints = ProtocolConstraints(supports_consecutive_user_messages=False)
+        messages = [
+            user_message("first"),
+            user_message("second"),
+            assistant_message([make_text_block("hi")]),
+        ]
+        out = transform_messages(messages, constraints)
+        assert len(out) == 2
+        assert out[0]["content"] == "first\n\nsecond"
+
+    def test_consecutive_user_kept_when_supported(self) -> None:
+        messages = [user_message("first"), user_message("second")]
+        out = transform_messages(messages, NEVER)
+        assert len(out) == 2
