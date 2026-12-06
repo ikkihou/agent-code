@@ -77,7 +77,7 @@ def _bind_session_preferences(state: RuntimeState, session: Session) -> None:
 
 def render_header(cwd: Path, provider: str, model: str, base_url: str | None) -> None:
     """Print the startup banner to the terminal for one-shot mode."""
-    console.print(chunk_to_text(build_banner(cwd, provider, model, base_url)), end="")
+    console.print(chunk_to_text(chunk=build_banner(cwd, provider, model, base_url)), end="")
 
 
 class _ConsoleWireSink:
