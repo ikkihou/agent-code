@@ -416,3 +416,60 @@ def test_llm_package_layering() -> None:
             if imported.startswith("agent_code.llm"):
                 continue  # intra-package imports are fine
             assert imported in allowed, f"{module} imports {imported}"
+
+
+# ---- LLM configuration contract ----------------------------------------------
+
+
+def test_llm_config_schema_and_auth_chain() -> None:
+    """Config schema and auth resolution order are the executable contract.
+
+    ``protocol`` must always be explicit (never inferred from the provider name),
+    and auth resolves plaintext -> named env var -> vendor default env var.
+    """
+    from agent_code.llm.config import ProviderConfig, load_config, resolve_api_key
+
+    builtin = {
+        "vendor": ProviderConfig(
+            name="vendor",
+            protocol="openai-completions",
+            base_url="https://vendor.example/v1",
+            api_key_env="VENDOR_KEY",
+            models=["m1"],
+            default_model="m1",
+            context_window=65536,
+        )
+    }
+
+    # Explicit protocol override is honored; omitted fields keep builtin defaults.
+    import json as _json
+    import tempfile as _tempfile
+
+    with _tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "llm.json"
+        path.write_text(
+            _json.dumps(
+                {
+                    "providers": {
+                        "vendor": {"protocol": "openai-responses"},
+                        "custom": {
+                            "protocol": "openai-completions",
+                            "base_url": "http://localhost:8000/v1",
+                            "api_key": "none",
+                        },
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        configs = load_config(path=path, builtin=builtin)
+
+    assert configs["vendor"].protocol == "openai-responses"
+    assert configs["vendor"].base_url == "https://vendor.example/v1"
+    assert configs["custom"].protocol == "openai-completions"
+
+    # Auth chain: plaintext beats env.
+    cfg = ProviderConfig(
+        name="vendor", protocol="openai-completions", base_url="", api_key="plain"
+    )
+    assert resolve_api_key(cfg) == "plain"

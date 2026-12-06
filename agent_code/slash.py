@@ -124,6 +124,64 @@ def _cmd_model(args: list[str], ctx: SlashContext) -> SlashResult:
     return SlashResult(handled=True, message=f"model → {target} (applies next turn, not this one)")
 
 
+def _cmd_models(args: list[str], ctx: SlashContext) -> SlashResult:
+    """List configured provider/model pairs or switch to ``provider`` or ``provider/model``.
+
+    Switching updates ``state`` so the next turn builds the new provider from
+    configuration; cross-provider continuation is cleaned by the transform layer.
+    """
+    from .llm.config import load_config
+    from .llm.registry import BUILTIN_PROVIDER_CONFIGS
+
+    configs = load_config(builtin=BUILTIN_PROVIDER_CONFIGS)
+
+    if not args:
+        lines: list[str] = []
+        for name in sorted(configs):
+            cfg = configs[name]
+            marker = " *" if name == ctx.provider else ""
+            models = ", ".join(cfg.models) if cfg.models else "(none)"
+            lines.append(f"{name}{marker} [{cfg.protocol}]: {models}")
+        lines.append("")
+        lines.append("switch: /models <provider> or /models <provider>/<model>")
+        return SlashResult(handled=True, message="\n".join(lines))
+
+    target = args[0]
+    provider_part, _, model_part = target.partition("/")
+    cfg = configs.get(provider_part)
+    if cfg is None:
+        return SlashResult(
+            handled=True,
+            message=f"unknown provider: {provider_part} (see /models)",
+        )
+    if ctx.state is None:
+        return SlashResult(handled=True, message="provider switch unavailable in this mode")
+
+    state = ctx.state
+    if model_part:
+        if cfg.models and model_part not in cfg.models:
+            return SlashResult(
+                handled=True,
+                message=f"{provider_part} has no model '{model_part}' "
+                f"(known: {', '.join(cfg.models)})",
+            )
+        state.set_provider(provider_part)
+        state.set_model(model_part)
+        return SlashResult(
+            handled=True,
+            message=f"model → {provider_part}/{model_part} (applies next turn)",
+        )
+
+    default_model = cfg.default_model or (cfg.models[0] if cfg.models else "")
+    state.set_provider(provider_part)
+    if default_model:
+        state.set_model(default_model)
+    return SlashResult(
+        handled=True,
+        message=f"model → {provider_part}/{default_model or state.model} (applies next turn)",
+    )
+
+
 def _cmd_context(_args: list[str], ctx: SlashContext) -> SlashResult:
     """Display session metadata and current context token budget usage."""
     session = ctx.session_id or "(none)"
@@ -361,6 +419,11 @@ def default_slash_registry() -> SlashRegistry:
     registry = SlashRegistry()
     registry.register("help", "show all available slash commands", _cmd_help)
     registry.register("model", "show the current model/provider", _cmd_model)
+    registry.register(
+        "models",
+        "list configured providers or switch: /models <provider>[/<model>]",
+        _cmd_models,
+    )
     registry.register("context", "show session, model and context usage", _cmd_context)
     registry.register(
         "permissions",

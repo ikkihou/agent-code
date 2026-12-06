@@ -293,7 +293,11 @@ class Session:
             return latest
 
     def save_preferences(self, *, permission_mode: str, model: str) -> None:
-        """Persist the active permission mode and model, skipping unchanged values."""
+        """Persist the active permission mode and model, skipping unchanged values.
+
+        The model string may carry its provider as ``provider/model``; the pair
+        round-trips through the record unchanged.
+        """
         with self._lock:
             preferences = {"permission_mode": permission_mode, "model": model}
             if self.preferences == preferences:

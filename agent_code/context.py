@@ -174,7 +174,7 @@ def resolve_window(
     env: Mapping[str, str] | None = None,
     override: int = 0,
 ) -> int:
-    """Resolve context window size: CLI override > CONTEXT_WINDOW_TOKENS env > provider default."""
+    """Resolve context window size: CLI override > env > provider config > static table."""
     if override > 0:
         return override
 
@@ -187,6 +187,18 @@ def resolve_window(
             parsed = 0
         if parsed > 0:
             return parsed
+
+    # Provider registry config (built-in defaults merged with the user's llm.json)
+    # carries per-provider window sizes; consult it before the static fallback.
+    try:
+        from .llm.config import load_config
+        from .llm.registry import BUILTIN_PROVIDER_CONFIGS
+    except ImportError:  # pragma: no cover - circular-import guard in odd init orders
+        return PROVIDER_WINDOWS.get(provider, FALLBACK_WINDOW)
+
+    config = load_config(builtin=BUILTIN_PROVIDER_CONFIGS).get(provider)
+    if config is not None and config.context_window and config.context_window > 0:
+        return config.context_window
 
     return PROVIDER_WINDOWS.get(provider, FALLBACK_WINDOW)
 

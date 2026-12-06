@@ -127,6 +127,13 @@ class RuntimeState:
         self.model = model
         self._notify_preferences_changed()
 
+    def set_provider(self, provider: str) -> None:
+        """Set the active provider and persist the change when a listener is attached."""
+        if self.provider == provider:
+            return
+        self.provider = provider
+        self._notify_preferences_changed()
+
     def _notify_preferences_changed(self) -> None:
         """Invoke the persistence callback if the frontend registered one."""
         callback = self.on_preferences_changed
