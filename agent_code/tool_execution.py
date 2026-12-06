@@ -22,6 +22,7 @@ from .fs_safety import (
     resolve_in_cwd,
 )
 from .hooks import run_tool_hooks
+from .llm.types import make_tool_result_block
 from .model import ToolCall
 from .permissions import PermissionRequest, decide_permission
 from .runtime import RuntimeState
@@ -43,12 +44,7 @@ class EditPreview:
 
 def _error_block(tool_call_id: str, content: str) -> dict[str, Any]:
     """Build an error ``tool_result`` content block."""
-    return {
-        "type": "tool_result",
-        "tool_use_id": tool_call_id,
-        "content": content,
-        "is_error": True,
-    }
+    return make_tool_result_block(tool_call_id, content, is_error=True)
 
 
 def _truncate_diff(diff: str, max_lines: int = DIFF_PROMPT_MAX_LINES) -> str:
@@ -174,12 +170,7 @@ async def _confirm_or_intercept_ask(
         content = (
             "User skipped the question." if selected is None else f'User selected: "{selected}"'
         )
-        return {
-            "type": "tool_result",
-            "tool_use_id": call.id,
-            "content": content,
-            "is_error": False,
-        }, False
+        return make_tool_result_block(call.id, content, is_error=False), False
     return None, False
 
 
@@ -312,12 +303,11 @@ async def execute_one_tool_call(
 
     result = await tools.run(call, ctx)
     is_aborted = state.abort_event.is_set()
-    block = {
-        "type": "tool_result",
-        "tool_use_id": result.tool_call_id,
-        "content": result.content,
-        "is_error": result.is_error or is_aborted,
-    }
+    block = make_tool_result_block(
+        result.tool_call_id,
+        result.content,
+        is_error=result.is_error or is_aborted,
+    )
     _complete_call(wire, call, block)
 
     if not result.is_error and not is_aborted:

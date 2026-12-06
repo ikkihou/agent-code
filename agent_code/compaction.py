@@ -6,6 +6,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .context import estimate_message_tokens, estimate_messages_tokens
+from .llm.types import (
+    content_blocks as _canonical_content_blocks,
+)
+from .llm.types import (
+    tool_result_ids as _canonical_tool_result_ids,
+)
+from .llm.types import (
+    tool_use_ids as _canonical_tool_use_ids,
+)
 
 _PIN_COUNT = 2
 
@@ -51,32 +60,17 @@ def compact_to_budget(
 
 def _content_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract dict content blocks from a structured message."""
-    content = message.get("content")
-    if not isinstance(content, list):
-        return []
-    return [block for block in content if isinstance(block, dict)]
+    return _canonical_content_blocks(message)
 
 
 def _tool_use_ids(message: dict[str, Any]) -> set[str]:
     """Return all tool_use block IDs from an assistant message."""
-    if message.get("role") != "assistant":
-        return set()
-    return {
-        str(block["id"])
-        for block in _content_blocks(message)
-        if block.get("type") == "tool_use" and block.get("id")
-    }
+    return _canonical_tool_use_ids(message)
 
 
 def _tool_result_ids(message: dict[str, Any]) -> set[str]:
     """Return all tool_use_id values answered by a user message."""
-    if message.get("role") != "user":
-        return set()
-    return {
-        str(block["tool_use_id"])
-        for block in _content_blocks(message)
-        if block.get("type") == "tool_result" and block.get("tool_use_id")
-    }
+    return _canonical_tool_result_ids(message)
 
 
 def is_safe_boundary(messages: list[dict[str, Any]], index: int) -> bool:

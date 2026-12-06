@@ -18,6 +18,12 @@ from .context import (
 )
 from .fs_safety import SkipPolicy, load_gitignore
 from .hooks import run_event_hooks
+from .llm.types import (
+    assistant_message,
+    make_text_block,
+    make_tool_use_block,
+    set_provenance,
+)
 from .memory import load_agent_md
 from .memory import load_index as load_memory_index
 from .model import (
@@ -73,24 +79,26 @@ def build_system_prompt(cwd: Path) -> str:
     return "\n\n".join(parts)
 
 
-def _build_assistant_message(response: ModelResponse) -> dict[str, Any]:
-    """Convert a ModelResponse into an Anthropic-compatible assistant message dict."""
-    if response.assistant_content:
-        return {"role": "assistant", "content": response.assistant_content}
+def _build_assistant_message(
+    response: ModelResponse,
+    provider: str = "",
+    model: str = "",
+) -> dict[str, Any]:
+    """Convert a ModelResponse into a canonical assistant message dict.
 
-    content: list[dict[str, Any]] = []
-    if response.text:
-        content.append({"type": "text", "text": response.text})
-    for call in response.tool_calls or []:
-        content.append(
-            {
-                "type": "tool_use",
-                "id": call.id,
-                "name": call.name,
-                "input": call.arguments,
-            }
-        )
-    return {"role": "assistant", "content": content}
+    ``provider``/``model`` provenance is recorded on the message so the transform
+    layer can decide thinking-replay eligibility across providers.
+    """
+    if response.assistant_content:
+        message = assistant_message(response.assistant_content)
+    else:
+        content: list[dict[str, Any]] = []
+        if response.text:
+            content.append(make_text_block(response.text))
+        for call in response.tool_calls or []:
+            content.append(make_tool_use_block(call))
+        message = assistant_message(content)
+    return set_provenance(message, provider, model)
 
 
 def _init_turn_messages(prompt: str, session: Session | None) -> list[dict[str, Any]]:
@@ -330,7 +338,7 @@ async def run_agent(
             return _interrupted_result(messages, active_wire, trace)
 
         budget.observe(response.usage)
-        messages.append(_build_assistant_message(response))
+        messages.append(_build_assistant_message(response, state.provider, state.model))
         if response.usage is None:
             budget.add_estimate(estimate_message_tokens(messages[-1]))
 

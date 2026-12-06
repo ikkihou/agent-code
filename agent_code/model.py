@@ -1,4 +1,9 @@
-"""Model provider abstraction, Anthropic streaming adapter, and mock provider."""
+"""Model provider abstraction — compatibility shell over the :mod:`agent_code.llm` package.
+
+The shared provider seam (types, protocol, events) lives in ``agent_code/llm/``;
+this module re-exports it so existing imports keep working while the multi-LLM
+split proceeds.
+"""
 
 from __future__ import annotations
 
@@ -6,83 +11,40 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any
 
 import httpx
 from anthropic import AsyncAnthropic
 
 from .context import TokenUsage, estimate_messages_tokens
+from .llm.base import (
+    _ABORT_POLL_S,
+    CancellationSignal,
+    ModelProvider,
+    ModelRequestAborted,
+    ModelResponse,
+    ModelStreamEvent,
+    ToolResult,
+)
+from .llm.types import ToolCall
 
-_ABORT_POLL_S = 0.05
+__all__ = [
+    "ToolCall",
+    "ToolResult",
+    "ModelResponse",
+    "CancellationSignal",
+    "ModelRequestAborted",
+    "ModelStreamEvent",
+    "ModelProvider",
+    "MockProvider",
+    "AnthropicProvider",
+    "create_provider",
+]
+
 _REQUEST_CONNECT_TIMEOUT_S = 10.0
 _REQUEST_READ_TIMEOUT_S = 600.0
 _REQUEST_MAX_RETRIES = 2
-
-
-@dataclass
-class ToolCall:
-    """Single tool invocation requested by the model."""
-
-    id: str
-    name: str
-    arguments: dict[str, Any]
-
-
-@dataclass
-class ToolResult:
-    """Observation returned from executing a tool call."""
-
-    tool_call_id: str
-    content: str
-    is_error: bool = False
-
-
-@dataclass
-class ModelResponse:
-    """Normalized model completion with optional tool calls and token usage."""
-
-    text: str | None = None
-    tool_calls: list[ToolCall] | None = None
-    assistant_content: list[dict[str, Any]] | None = None
-    stop_reason: str = "end_turn"
-    usage: TokenUsage | None = None
-
-
-class CancellationSignal(Protocol):
-    """Cancellation contract satisfied by ``threading.Event``."""
-
-    def is_set(self) -> bool: ...
-
-
-class ModelRequestAborted(RuntimeError):
-    """Raised when an in-flight model request is cancelled by the user."""
-
-
-@dataclass(frozen=True)
-class ModelStreamEvent:
-    """Incremental event yielded by a streaming model completion."""
-
-    type: Literal["text_delta", "thinking_delta", "completed"]
-    text: str | None = None
-    response: ModelResponse | None = None
-
-
-class ModelProvider(Protocol):
-    """Streaming completion interface consumed by the agent loop.
-
-    Providers must not be cached across event loops; construct one per turn.
-    """
-
-    def complete_stream(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[Any] | None = None,
-        system: str | None = None,
-        *,
-        signal: CancellationSignal | None = None,
-    ) -> AsyncIterator[ModelStreamEvent]: ...
 
 
 def _load_claude_settings() -> dict[str, str]:
@@ -91,7 +53,7 @@ def _load_claude_settings() -> dict[str, str]:
     try:
         data = json.loads(settings_path.read_text(encoding="utf-8", errors="replace"))
         return data.get("env", {})
-    except FileNotFoundError, json.JSONDecodeError, PermissionError, UnicodeError:
+    except (FileNotFoundError, json.JSONDecodeError, PermissionError, UnicodeError):
         return {}
 
 

@@ -377,3 +377,36 @@ def test_instruction_file_references_exist() -> None:
     }
     missing = sorted(ref for ref in referenced if not (REPO_ROOT / ref).exists())
     assert missing == []
+
+
+# ---- Canonical message format (multi-LLM seam) -------------------------------
+
+
+def test_canonical_blocks_use_shared_constructors() -> None:
+    """Agent loop and tool execution build canonical blocks via llm.types, not dict literals.
+
+    Hand-crafted ``tool_result``/``tool_use`` dicts in the loop and execution path would
+    fork the canonical format; the constructors in ``llm/types.py`` are the single source.
+    """
+    for name in ("agent_code/agent.py", "agent_code/tool_execution.py"):
+        source = (PACKAGE_ROOT.parent / name).read_text(encoding="utf-8")
+        assert '{"type": "tool_result"' not in source, name
+        assert '{"type": "tool_use"' not in source, name
+
+
+def test_llm_package_layering() -> None:
+    """The llm package stays a leaf: it never imports agent loop, UI, or tools layers."""
+    for path in _python_files(PACKAGE_ROOT / "llm"):
+        imports = _resolved_imports(path)
+        module = _module_name(path)
+        for imported in imports:
+            if not imported.startswith("agent_code"):
+                continue
+            allowed = {
+                "agent_code",
+                "agent_code.context",
+                "agent_code.llm",
+                "agent_code.llm.types",
+                "agent_code.llm.base",
+            }
+            assert imported in allowed, f"{module} imports {imported}"
