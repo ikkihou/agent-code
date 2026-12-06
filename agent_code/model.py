@@ -337,7 +337,7 @@ class AnthropicProvider:
 
                 yield ModelStreamEvent(
                     type="completed",
-                    response=_to_model_response(stream.get_final_message()),
+                    response=_to_model_response(await stream.get_final_message()),
                 )
         except ModelRequestAborted:
             raise

@@ -89,6 +89,88 @@ def _provider(stream: _StallingStream) -> AnthropicProvider:
     return provider
 
 
+class _TextBlock:
+    type = "text"
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class _FinalMessage:
+    def __init__(self, text: str) -> None:
+        self.content = [_TextBlock(text)]
+        self.stop_reason = "end_turn"
+        self.usage = None
+
+
+class _CompletingStream:
+    """Yields one delta, ends the stream, and reports the final message as a coroutine.
+
+    The AsyncAnthropic stream's ``get_final_message`` is async; a fake that returns it
+    synchronously would hide the ``await`` the provider must perform.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._emitted = False
+
+    def __aiter__(self) -> AsyncIterator[Any]:
+        return self
+
+    async def __anext__(self) -> Any:
+        if self._emitted:
+            raise StopAsyncIteration
+        self._emitted = True
+        return _Event("content_block_delta", _Delta("text_delta", self._text))
+
+    async def get_final_message(self) -> Any:
+        return _FinalMessage(self._text)
+
+
+class _CompletingManager:
+    def __init__(self, stream: _CompletingStream) -> None:
+        self._stream = stream
+
+    async def __aenter__(self) -> _CompletingStream:
+        return self._stream
+
+    async def __aexit__(self, *exc: object) -> None:
+        pass
+
+
+class _CompletingClient:
+    def __init__(self, stream: _CompletingStream) -> None:
+        class _Messages:
+            def __init__(self) -> None:
+                self._stream = stream
+
+            def stream(self, **kwargs: Any) -> _CompletingManager:
+                return _CompletingManager(self._stream)
+
+        self.messages = _Messages()
+
+
+async def test_complete_stream_awaits_the_async_final_message() -> None:
+    """Regression: AsyncAnthropic's get_final_message is a coroutine; it must be awaited."""
+    stream = _CompletingStream("done")
+    provider = object.__new__(AnthropicProvider)
+    provider.model = "mock"
+    provider.max_tokens = 1024
+    provider.thinking_budget = None
+    provider.base_url = "http://example.invalid"
+    provider.client = cast(Any, _CompletingClient(stream))
+
+    events = [
+        event
+        async for event in provider.complete_stream([{"role": "user", "content": "hi"}])
+    ]
+
+    completed = [event for event in events if event.type == "completed"]
+    assert len(completed) == 1
+    assert completed[0].response is not None
+    assert completed[0].response.text == "done"
+
+
 async def test_abort_returns_promptly_when_the_stream_read_stalls() -> None:
     stream = _StallingStream()
     provider = _provider(stream)
