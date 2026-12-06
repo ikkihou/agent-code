@@ -52,7 +52,7 @@ def _extract_hook_commands(entry: dict[str, Any]) -> list[str]:
     return commands
 
 
-def _run_hook_command(
+async def _run_hook_command(
     command: str,
     input_data: dict[str, Any],
     cwd: Path,
@@ -64,7 +64,7 @@ def _run_hook_command(
     try:
         env = os.environ.copy()
         env.setdefault("PYTHONIOENCODING", "utf-8")
-        outcome = run_cancellable_subprocess(
+        outcome = await run_cancellable_subprocess(
             command,
             cwd,
             env=env,
@@ -85,7 +85,7 @@ def _run_hook_command(
         return False, f"hook execution error: {exc}"
 
 
-def run_tool_hooks(
+async def run_tool_hooks(
     event: str,
     tool_name: str,
     tool_input: dict[str, Any],
@@ -110,7 +110,7 @@ def run_tool_hooks(
                 "tool_result": tool_result,
                 "cwd": str(cwd),
             }
-            success, output = _run_hook_command(cmd, payload, cwd, signal=signal)
+            success, output = await _run_hook_command(cmd, payload, cwd, signal=signal)
             results.append(
                 {
                     "event": event,
@@ -123,7 +123,7 @@ def run_tool_hooks(
     return results
 
 
-def run_event_hooks(
+async def run_event_hooks(
     event: str,
     payload: dict[str, Any],
     cwd: Path,
@@ -139,7 +139,7 @@ def run_event_hooks(
         for cmd in _extract_hook_commands(entry):
             if signal is not None and signal.is_set():
                 return results
-            success, output = _run_hook_command(cmd, payload, cwd, signal=signal)
+            success, output = await _run_hook_command(cmd, payload, cwd, signal=signal)
             results.append(
                 {
                     "event": event,

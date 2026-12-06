@@ -8,7 +8,7 @@ from ..memory import MEMORY_TYPES, recall_memory, write_memory
 from .core import Tool, ToolContext
 
 
-def _memory_write(args: dict[str, Any], ctx: ToolContext) -> str:
+async def _memory_write(args: dict[str, Any], ctx: ToolContext) -> str:
     """Persist a categorized memory entry under ``.agent/memory/``."""
     mem_type = args.get("type", "")
     title = args.get("title", "")
@@ -26,7 +26,7 @@ def _memory_write(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"error: {exc}"
 
 
-def _memory_recall(args: dict[str, Any], ctx: ToolContext) -> str:
+async def _memory_recall(args: dict[str, Any], ctx: ToolContext) -> str:
     """Search cross-session memories by keywords and format matching snippets."""
     query = args.get("query", "")
     top_k = int(args.get("top_k", 5))

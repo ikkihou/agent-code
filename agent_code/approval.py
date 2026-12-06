@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 from io import StringIO
 from typing import Any
@@ -12,15 +13,15 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
-from .runtime import PromptFallback, PromptRequest, RuntimeState
+from .runtime import PromptRequest, RuntimeState
 from .theme import style
 
 
-def _ask_user(state: RuntimeState, request: PromptRequest, fallback: PromptFallback) -> Any:
+async def _ask_user(state: RuntimeState, request: PromptRequest, fallback: Any) -> Any:
     """Route a prompt request through the REPL's injected asker or fall back to typer."""
     if state.asker is not None:
-        return state.asker(request)
-    return fallback()
+        return await state.asker(request)
+    return await asyncio.to_thread(fallback)
 
 
 def _approval_header(label: str) -> str:
@@ -76,11 +77,11 @@ def diff_line_style(line: str) -> str:
     return style(diff_line_role(line))
 
 
-def confirm_edit(state: RuntimeState, path: str, detail: str = "") -> bool:
+async def confirm_edit(state: RuntimeState, path: str, detail: str = "") -> bool:
     """Prompt the user to approve a file write or edit."""
     message = f"Apply this edit to {path}?"
     return bool(
-        _ask_user(
+        await _ask_user(
             state,
             {
                 "type": "confirm",
@@ -94,10 +95,10 @@ def confirm_edit(state: RuntimeState, path: str, detail: str = "") -> bool:
     )
 
 
-def confirm_command(state: RuntimeState, command: str) -> bool:
+async def confirm_command(state: RuntimeState, command: str) -> bool:
     """Prompt the user to approve a shell command execution."""
     return bool(
-        _ask_user(
+        await _ask_user(
             state,
             {
                 "type": "confirm",
@@ -111,11 +112,11 @@ def confirm_command(state: RuntimeState, command: str) -> bool:
     )
 
 
-def confirm_tool_use(state: RuntimeState, tool_name: str, detail: str) -> bool:
+async def confirm_tool_use(state: RuntimeState, tool_name: str, detail: str) -> bool:
     """Prompt the user to approve an external tool call (such as web_fetch or web_search)."""
     message = f"Allow {tool_name}: {detail}?"
     return bool(
-        _ask_user(
+        await _ask_user(
             state,
             {
                 "type": "confirm",
@@ -141,7 +142,7 @@ def _render_plan_panel(plan_summary: str) -> str:
     return buffer.getvalue()
 
 
-def confirm_plan(state: RuntimeState, plan_summary: str) -> bool:
+async def confirm_plan(state: RuntimeState, plan_summary: str) -> bool:
     """Display the proposed plan and prompt the user for approval to exit plan mode."""
     panel = _render_plan_panel(plan_summary)
     message = "Approve this plan and exit plan mode?"
@@ -151,7 +152,7 @@ def confirm_plan(state: RuntimeState, plan_summary: str) -> bool:
         return typer.confirm(message, default=False)
 
     return bool(
-        _ask_user(
+        await _ask_user(
             state,
             {
                 "type": "confirm",
@@ -164,7 +165,7 @@ def confirm_plan(state: RuntimeState, plan_summary: str) -> bool:
     )
 
 
-def prompt_single_choice(state: RuntimeState, question: str, labels: list[str]) -> str | None:
+async def prompt_single_choice(state: RuntimeState, question: str, labels: list[str]) -> str | None:
     """Prompt the user to pick one option from ``labels``; return the chosen label or None."""
 
     def prompt_cli_choice() -> str:
@@ -176,7 +177,7 @@ def prompt_single_choice(state: RuntimeState, question: str, labels: list[str]) 
         return typer.prompt("Choice", default="0")
 
     try:
-        choice = _ask_user(
+        choice = await _ask_user(
             state,
             {
                 "type": "choice",

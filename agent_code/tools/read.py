@@ -38,7 +38,7 @@ def _read_ranged_lines(text: str, offset: Any, limit: Any) -> str:
     return truncate_output("\n".join(numbered))
 
 
-def read_file(args: dict[str, Any], ctx: ToolContext) -> str:
+async def read_file(args: dict[str, Any], ctx: ToolContext) -> str:
     """Read a text file inside cwd, supporting optional 1-indexed ``offset`` and ``limit``."""
     path_str = args.get("path", "")
     if not path_str:
@@ -68,7 +68,7 @@ def read_file(args: dict[str, Any], ctx: ToolContext) -> str:
     return _read_ranged_lines(text, offset, limit)
 
 
-def list_files(args: dict[str, Any], ctx: ToolContext) -> str:
+async def list_files(args: dict[str, Any], ctx: ToolContext) -> str:
     """List immediate directory entries under ``path`` (directories first)."""
     path_str = args.get("path", ".")
     try:

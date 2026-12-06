@@ -8,7 +8,7 @@ from ..shell_runner import run_sync, start_background
 from .core import Tool, ToolContext
 
 
-def bash(args: dict[str, Any], ctx: ToolContext) -> str:
+async def bash(args: dict[str, Any], ctx: ToolContext) -> str:
     """Execute a shell command synchronously or in the background."""
     command = args.get("command", "")
     if not command:
@@ -27,7 +27,7 @@ def bash(args: dict[str, Any], ctx: ToolContext) -> str:
         )
 
     signal = ctx.state.abort_event if ctx.state is not None else None
-    return run_sync(command, ctx.cwd, timeout=timeout, signal=signal)
+    return await run_sync(command, ctx.cwd, timeout=timeout, signal=signal)
 
 
 def tools() -> list[Tool]:

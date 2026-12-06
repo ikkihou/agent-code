@@ -1,13 +1,13 @@
-"""Synchronous and background shell command execution in an isolated minimal environment."""
+"""Async and background shell command execution in an isolated minimal environment."""
 
 from __future__ import annotations
 
+import asyncio
 import locale
 import os
 import signal as signal_mod
 import subprocess
 import threading
-import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +29,7 @@ _POLL_INTERVAL_S = 0.05
 
 @dataclass(frozen=True)
 class SubprocessOutcome:
-    """Result of running a synchronous subprocess with timeout and abort polling."""
+    """Result of running a subprocess with timeout and abort polling."""
 
     returncode: int
     stdout: bytes
@@ -51,9 +51,9 @@ def decode_subprocess_output(data: bytes | None, *, encodings: list[str] | None 
     return data.decode("utf-8", errors="replace")
 
 
-def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
+def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
     """Terminate ``proc`` and any child processes it spawned."""
-    if proc.poll() is not None:
+    if proc.returncode is not None:
         return
     if os.name == "nt":
         try:
@@ -78,24 +78,13 @@ def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def _drain_after_kill(proc: subprocess.Popen[bytes]) -> None:
-    """Wait briefly for ``proc`` pipes to close after termination."""
-    try:
-        proc.communicate(timeout=0.2)
-    except OSError, ValueError, subprocess.SubprocessError:
-        for pipe in (proc.stdin, proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
-        try:
-            proc.wait(timeout=0.1)
-        except subprocess.SubprocessError:
-            pass
+async def _abort_watcher(signal: CancellationSignal) -> None:
+    """Await until ``signal`` fires, polling so the race re-arms on each interval."""
+    while not signal.is_set():
+        await asyncio.sleep(_POLL_INTERVAL_S)
 
 
-def run_cancellable_subprocess(
+async def run_cancellable_subprocess(
     command: str,
     cwd: Path,
     *,
@@ -104,60 +93,70 @@ def run_cancellable_subprocess(
     input_bytes: bytes | None = None,
     signal: CancellationSignal | None = None,
 ) -> SubprocessOutcome:
-    """Run ``command`` in a shell, polling ``signal`` so aborts kill the process tree."""
+    """Run ``command`` in a shell, racing ``signal`` and ``timeout`` to kill the process tree."""
     if signal is not None and signal.is_set():
         return SubprocessOutcome(returncode=-1, stdout=b"", stderr=b"", aborted=True)
 
-    proc = subprocess.Popen(
+    proc = await asyncio.create_subprocess_exec(
+        "/bin/bash" if os.name != "nt" else "bash",
+        "-c",
         command,
-        shell=True,
         cwd=str(cwd),
         env=env,
-        stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdin=asyncio.subprocess.PIPE if input_bytes is not None else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
         start_new_session=(os.name != "nt"),
     )
-    deadline = time.monotonic() + max(0.0, float(timeout))
-    pending_input = input_bytes
+    communicate = asyncio.ensure_future(proc.communicate(input=input_bytes))
+    watchers: list[asyncio.Future[None]] = []
+    if signal is not None:
+        watchers.append(asyncio.ensure_future(_abort_watcher(signal)))
     try:
-        while True:
-            if signal is not None and signal.is_set():
-                _kill_process_tree(proc)
-                _drain_after_kill(proc)
-                return SubprocessOutcome(returncode=-1, stdout=b"", stderr=b"", aborted=True)
+        done, _ = await asyncio.wait(
+            [communicate, *watchers],
+            timeout=max(0.0, float(timeout)),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
 
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _kill_process_tree(proc)
-                _drain_after_kill(proc)
-                return SubprocessOutcome(returncode=-1, stdout=b"", stderr=b"", timed_out=True)
-
-            wait_slice = min(_POLL_INTERVAL_S, remaining) if signal is not None else remaining
+        aborted = signal is not None and signal.is_set()
+        if communicate not in done:
+            _kill_process_tree(proc)
             try:
-                stdout_b, stderr_b = proc.communicate(input=pending_input, timeout=wait_slice)
-                return SubprocessOutcome(
-                    returncode=proc.returncode or 0,
-                    stdout=stdout_b or b"",
-                    stderr=stderr_b or b"",
-                )
-            except subprocess.TimeoutExpired:
-                pending_input = None
+                stdout_b, stderr_b = await asyncio.wait_for(communicate, timeout=0.5)
+            except (asyncio.TimeoutError, OSError, ValueError):
+                communicate.cancel()
+                stdout_b, stderr_b = b"", b""
+            if aborted:
+                return SubprocessOutcome(returncode=-1, stdout=b"", stderr=b"", aborted=True)
+            return SubprocessOutcome(
+                returncode=-1, stdout=b"", stderr=b"", timed_out=True
+            )
+
+        stdout_b, stderr_b = communicate.result()
+        return SubprocessOutcome(
+            returncode=proc.returncode or 0,
+            stdout=stdout_b or b"",
+            stderr=stderr_b or b"",
+        )
     except BaseException:
         _kill_process_tree(proc)
-        _drain_after_kill(proc)
+        communicate.cancel()
         raise
+    finally:
+        for watcher in watchers:
+            watcher.cancel()
 
 
-def run_sync(
+async def run_sync(
     command: str,
     cwd: Path,
     timeout: int = 30,
     *,
     signal: CancellationSignal | None = None,
 ) -> str:
-    """Run ``command`` synchronously in ``cwd`` with ``MINIMAL_ENV`` and return truncated output."""
-    outcome = run_cancellable_subprocess(
+    """Run ``command`` in ``cwd`` with ``MINIMAL_ENV`` and return truncated output."""
+    outcome = await run_cancellable_subprocess(
         command,
         cwd,
         env=MINIMAL_ENV,

@@ -7,7 +7,7 @@ from typing import Any
 from .core import Tool, ToolContext
 
 
-def _ask_user_question(args: dict[str, Any], ctx: ToolContext) -> str:
+async def _ask_user_question(args: dict[str, Any], ctx: ToolContext) -> str:
     """Fallback handler for ``ask_user_question`` (normally intercepted by tool_execution)."""
     if not args.get("prompt", ""):
         return "error: missing required argument 'prompt'"

@@ -27,12 +27,12 @@ from agent_code.tools.web import _validate_url, web_fetch
         "http://[::ffff:169.254.169.254]/",
     ],
 )
-def test_validate_url_blocks_private_and_loopback_literals(url: str) -> None:
+async def test_validate_url_blocks_private_and_loopback_literals(url: str) -> None:
     with pytest.raises(ValueError):
-        _validate_url(url)
+        await _validate_url(url)
 
 
-def test_validate_url_blocks_blocked_hostnames() -> None:
+async def test_validate_url_blocks_blocked_hostnames() -> None:
     for url in (
         "http://metadata.google.internal/",
         "http://foo.local/",
@@ -40,35 +40,42 @@ def test_validate_url_blocks_blocked_hostnames() -> None:
         "http://localhost/",
     ):
         with pytest.raises(ValueError):
-            _validate_url(url)
+            await _validate_url(url)
 
 
-def test_validate_url_allows_public_ip_literal() -> None:
-    _validate_url("http://8.8.8.8/")
+async def test_validate_url_allows_public_ip_literal() -> None:
+    await _validate_url("http://8.8.8.8/")
 
 
-def test_validate_url_blocks_hostname_resolving_to_private_ip(monkeypatch) -> None:
-    monkeypatch.setattr(web_module, "_resolve_host", lambda host: ["10.0.0.5"])
+async def test_validate_url_blocks_hostname_resolving_to_private_ip(monkeypatch) -> None:
+    async def _fake_resolve(host: str, signal: object = None) -> list[str]:
+        return ["10.0.0.5"]
+
+    monkeypatch.setattr(web_module, "_resolve_host", _fake_resolve)
     with pytest.raises(ValueError):
-        _validate_url("http://evil.example.com/")
+        await _validate_url("http://evil.example.com/")
 
 
-def test_validate_url_allows_hostname_resolving_to_public_ip(monkeypatch) -> None:
-    monkeypatch.setattr(web_module, "_resolve_host", lambda host: ["93.184.216.34"])
-    _validate_url("http://example.com/")
+async def test_validate_url_allows_hostname_resolving_to_public_ip(monkeypatch) -> None:
+    async def _fake_resolve(host: str, signal: object = None) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(web_module, "_resolve_host", _fake_resolve)
+    await _validate_url("http://example.com/")
 
 
-def test_web_fetch_returns_clear_error_for_private_url(tmp_path) -> None:
+async def test_web_fetch_returns_clear_error_for_private_url(tmp_path) -> None:
     from agent_code.tools import ToolContext
 
-    out = web_fetch({"url": "http://127.0.0.1/"}, ToolContext(cwd=tmp_path))
+    out = await web_fetch({"url": "http://127.0.0.1/"}, ToolContext(cwd=tmp_path))
     assert out.startswith("error:")
     assert "127.0.0.1" in out
 
 
-def test_web_fetch_aborts_promptly_when_abort_event_is_set(
+async def test_web_fetch_aborts_promptly_when_abort_event_is_set(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import asyncio
     import threading
     import time
 
@@ -76,25 +83,37 @@ def test_web_fetch_aborts_promptly_when_abort_event_is_set(
     from agent_code.tools import ToolContext
 
     release = threading.Event()
-    monkeypatch.setattr(web_module, "_resolve_host", lambda host, signal=None: ["93.184.216.34"])
 
-    class _StallingClient:
+    async def _fake_resolve(host: str, signal: object = None) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(web_module, "_resolve_host", _fake_resolve)
+
+    class _StallingAsyncClient:
         def __init__(self, **kwargs):
             pass
 
-        def get(self, *args, **kwargs):
-            release.wait(10.0)
-            raise RuntimeError("unreachable")
+        async def __aenter__(self):
+            return self
 
-        def close(self) -> None:
+        async def __aexit__(self, *exc: object) -> None:
             release.set()
 
-    monkeypatch.setattr(web_module.httpx, "Client", _StallingClient)
+        def get(self, *args, **kwargs):
+            return _stalled_get()
+
+    async def _stalled_get():
+        await asyncio.to_thread(release.wait, 10.0)
+        raise RuntimeError("unreachable")
+
+    monkeypatch.setattr(web_module.httpx, "AsyncClient", _StallingAsyncClient)
 
     state = RuntimeState()
     threading.Timer(0.1, state.abort_event.set).start()
     started = time.monotonic()
-    out = web_fetch({"url": "https://example.com/"}, ToolContext(cwd=tmp_path, state=state))
+    out = await web_fetch(
+        {"url": "https://example.com/"}, ToolContext(cwd=tmp_path, state=state)
+    )
     elapsed = time.monotonic() - started
     release.set()
 

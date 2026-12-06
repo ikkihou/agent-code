@@ -9,7 +9,7 @@ from ..fs_safety import apply_single_replace, read_text_file, resolve_in_cwd, wr
 from .core import Tool, ToolContext
 
 
-def file_write(args: dict[str, Any], ctx: ToolContext) -> str:
+async def file_write(args: dict[str, Any], ctx: ToolContext) -> str:
     """Create or overwrite a file under ``ctx.cwd`` and record a backup if it existed."""
     path_str = args.get("file_path", "")
     content = args.get("content", "")
@@ -33,7 +33,7 @@ def file_write(args: dict[str, Any], ctx: ToolContext) -> str:
     return f"Wrote {len(content)} chars to {path_str}"
 
 
-def file_edit(args: dict[str, Any], ctx: ToolContext) -> str:
+async def file_edit(args: dict[str, Any], ctx: ToolContext) -> str:
     """Replace ``old_string`` with ``new_string`` in a file while preserving its encoding."""
     path_str = args.get("file_path", "")
     old_string = args.get("old_string", "")

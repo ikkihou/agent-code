@@ -7,7 +7,7 @@ from typing import Any
 from .core import Tool, ToolContext
 
 
-def enter_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
+async def enter_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
     """Switch the active permission mode to ``plan`` (read-only until approval)."""
     state = ctx.state
     if state is None:
@@ -21,7 +21,7 @@ def enter_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
     )
 
 
-def exit_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
+async def exit_plan_mode(args: dict[str, Any], ctx: ToolContext) -> str:
     """Confirm plan approval after the tool execution layer approves the plan summary."""
     return "Plan approved. Write tools are now enabled."
 

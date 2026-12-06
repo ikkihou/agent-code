@@ -7,8 +7,31 @@ requests.
 
 from __future__ import annotations
 
+from typing import Any
+
 from agent_code.model import ToolCall
 from agent_code.runtime import RuntimeState
+
+
+async def _async_true(request: object) -> bool:
+    return True
+
+
+async def _async_false(request: object) -> bool:
+    return False
+
+
+async def _async_one(request: object) -> int:
+    return 1
+
+
+def _recording_asker_factory(requests: list[Any]) -> Any:
+    async def _ask(request: Any) -> bool:
+        requests.append(request)
+        return True
+
+    return _ask
+
 from agent_code.tool_execution import (
     approve_plan,
     execute_one_tool_call,
@@ -20,7 +43,10 @@ from agent_code.wire import CommandPreview, DiffPreview, ToolCallStarted, Wire
 
 
 def _tool(name: str, *, read_only: bool = False, output: str = "ok") -> Tool:
-    return Tool(name, name, run=lambda args, ctx: output, is_read_only=read_only)
+    async def _echo(args: dict, ctx: object) -> str:
+        return output
+
+    return Tool(name, name, run=_echo, is_read_only=read_only)
 
 
 def _registry(*tools: Tool) -> ToolRegistry:
@@ -41,16 +67,16 @@ def _collecting_wire() -> tuple[Wire, list]:
     return wire, events
 
 
-def _run(call: ToolCall, ctx: ToolContext, state: RuntimeState, reg: ToolRegistry):
+async def _run(call: ToolCall, ctx: ToolContext, state: RuntimeState, reg: ToolRegistry):
     wire, events = _collecting_wire()
-    block = execute_one_tool_call(call, ctx, state, reg, wire)
+    block = await execute_one_tool_call(call, ctx, state, reg, wire)
     return block, events
 
 
 # ---- partition_tool_calls -------------------------------------------------
 
 
-def test_partition_tool_calls_groups_consecutive_read_only():
+def test_partition_tool_calls_groups_consecutive_read_only() -> None:
     reg = _registry(_tool("read_file", read_only=True), _tool("file_write"))
     calls = [_call("read_file"), _call("read_file"), _call("file_write"), _call("read_file")]
     groups = partition_tool_calls(calls, reg)
@@ -58,7 +84,7 @@ def test_partition_tool_calls_groups_consecutive_read_only():
     assert [len(g) for g in groups] == [2, 1, 1]
 
 
-def test_partition_tool_calls_all_read_only_single_group():
+def test_partition_tool_calls_all_read_only_single_group() -> None:
     reg = _registry(_tool("read_file", read_only=True))
     calls = [_call("read_file") for _ in range(3)]
     groups = partition_tool_calls(calls, reg)
@@ -66,7 +92,7 @@ def test_partition_tool_calls_all_read_only_single_group():
     assert len(groups[0]) == 3
 
 
-def test_partition_tool_calls_unknown_tool_serial():
+def test_partition_tool_calls_unknown_tool_serial() -> None:
     reg = _registry(_tool("read_file", read_only=True))
     calls = [_call("read_file"), _call("unknown_tool")]
     groups = partition_tool_calls(calls, reg)
@@ -76,9 +102,9 @@ def test_partition_tool_calls_unknown_tool_serial():
 # ---- execute_one_tool_call：allow / deny ----------------------------------
 
 
-def test_execute_one_tool_call_allow_success(tmp_path):
+async def test_execute_one_tool_call_allow_success(tmp_path) -> None:
     reg = _registry(_tool("echo", output="ok"))
-    block, events = _run(_call("echo"), ToolContext(cwd=tmp_path), RuntimeState(), reg)
+    block, events = await _run(_call("echo"), ToolContext(cwd=tmp_path), RuntimeState(), reg)
     assert block["is_error"] is False
     assert block["content"] == "ok"
     assert block["tool_use_id"] == "call-echo"
@@ -87,20 +113,20 @@ def test_execute_one_tool_call_allow_success(tmp_path):
     assert any(isinstance(e, ToolCallStarted) and e.name == "echo" for e in events)
 
 
-def test_execute_one_tool_call_bash_confirmation_sends_command_preview(tmp_path):
+async def test_execute_one_tool_call_bash_confirmation_sends_command_preview(tmp_path) -> None:
     """ask-mode bash: CommandPreview must be emitted before confirmation (the basis for the
     frontend's command line)."""
     reg = _registry(_tool("bash"))
-    state = RuntimeState(asker=lambda request: True)
+    state = RuntimeState(asker=_async_true)
     wire, events = _collecting_wire()
-    block = execute_one_tool_call(
+    block = await execute_one_tool_call(
         _call("bash", command="touch a.txt"), ToolContext(cwd=tmp_path), state, reg, wire
     )
     assert block["is_error"] is False
     assert any(isinstance(e, CommandPreview) and e.command == "touch a.txt" for e in events)
 
 
-def test_execute_one_tool_call_edit_confirmation_sends_diff_preview(tmp_path):
+async def test_execute_one_tool_call_edit_confirmation_sends_diff_preview(tmp_path) -> None:
     """ask-mode file_edit: DiffPreview must be emitted before confirmation (the basis for
     the frontend's diff rendering)."""
     p = tmp_path / "a.txt"
@@ -108,9 +134,9 @@ def test_execute_one_tool_call_edit_confirmation_sends_diff_preview(tmp_path):
     ctx = ToolContext(cwd=tmp_path)
     ctx.read_state.record(p, "hello\n")
     reg = _registry(_tool("file_edit"))
-    state = RuntimeState(asker=lambda request: True)
+    state = RuntimeState(asker=_async_true)
     wire, events = _collecting_wire()
-    block = execute_one_tool_call(
+    block = await execute_one_tool_call(
         _call("file_edit", file_path="a.txt", old_string="hello", new_string="hi"),
         ctx,
         state,
@@ -121,7 +147,7 @@ def test_execute_one_tool_call_edit_confirmation_sends_diff_preview(tmp_path):
     assert any(isinstance(e, DiffPreview) and e.path == "a.txt" and "hi" in e.new for e in events)
 
 
-def test_execute_one_tool_call_edit_passes_diff_in_confirm_detail(tmp_path):
+async def test_execute_one_tool_call_edit_passes_diff_in_confirm_detail(tmp_path) -> None:
     """ask-mode file_edit: the confirmation request must carry the diff in ``detail`` so
     the user sees the actual change instead of approving blindly."""
     p = tmp_path / "a.txt"
@@ -130,9 +156,9 @@ def test_execute_one_tool_call_edit_passes_diff_in_confirm_detail(tmp_path):
     ctx.read_state.record(p, "hello\n")
     reg = _registry(_tool("file_edit"))
     requests: list = []
-    state = RuntimeState(asker=lambda request: requests.append(request) or True)
+    state = RuntimeState(asker=_recording_asker_factory(requests))
     wire, _ = _collecting_wire()
-    block = execute_one_tool_call(
+    block = await execute_one_tool_call(
         _call("file_edit", file_path="a.txt", old_string="hello", new_string="hi"),
         ctx,
         state,
@@ -146,7 +172,7 @@ def test_execute_one_tool_call_edit_passes_diff_in_confirm_detail(tmp_path):
     assert "+hi" in requests[0]["detail"]
 
 
-def test_truncate_diff_caps_line_count():
+def test_truncate_diff_caps_line_count() -> None:
     from agent_code.tool_execution import _truncate_diff
 
     diff = "\n".join(f"line {i}" for i in range(50))
@@ -158,7 +184,7 @@ def test_truncate_diff_caps_line_count():
     assert _truncate_diff("short\n", max_lines=30) == "short\n"
 
 
-def test_edit_confirm_detail_is_plain_text_without_rich_markup(tmp_path):
+async def test_edit_confirm_detail_is_plain_text_without_rich_markup(tmp_path) -> None:
     """The ask-prompt body renders the diff as plain text, so no [red]/[green] wrappers
     leak into the REPL Live area."""
     p = tmp_path / "a.txt"
@@ -167,9 +193,9 @@ def test_edit_confirm_detail_is_plain_text_without_rich_markup(tmp_path):
     ctx.read_state.record(p, "hello\n")
     reg = _registry(_tool("file_edit"))
     requests: list = []
-    state = RuntimeState(asker=lambda request: requests.append(request) or True)
+    state = RuntimeState(asker=_recording_asker_factory(requests))
     wire, _ = _collecting_wire()
-    execute_one_tool_call(
+    await execute_one_tool_call(
         _call("file_edit", file_path="a.txt", old_string="hello", new_string="hi"),
         ctx,
         state,
@@ -183,9 +209,9 @@ def test_edit_confirm_detail_is_plain_text_without_rich_markup(tmp_path):
     assert "+hi" in requests[0]["detail"]
 
 
-def test_execute_one_tool_call_denies_dangerous_bash(tmp_path):
+async def test_execute_one_tool_call_denies_dangerous_bash(tmp_path) -> None:
     reg = _registry(_tool("bash"))
-    block, _ = _run(
+    block, _ = await _run(
         _call("bash", command="rm -rf /"), ToolContext(cwd=tmp_path), RuntimeState(), reg
     )
     assert block["is_error"] is True
@@ -195,10 +221,10 @@ def test_execute_one_tool_call_denies_dangerous_bash(tmp_path):
 # ---- execute_one_tool_call: file-write preflight ----------------------------
 
 
-def test_execute_one_tool_call_file_edit_requires_read_first(tmp_path):
+async def test_execute_one_tool_call_file_edit_requires_read_first(tmp_path) -> None:
     (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
     reg = _registry(_tool("file_edit"))
-    block, _ = _run(
+    block, _ = await _run(
         _call("file_edit", file_path="a.txt", old_string="hello", new_string="hi"),
         ToolContext(cwd=tmp_path),
         RuntimeState(),
@@ -208,14 +234,14 @@ def test_execute_one_tool_call_file_edit_requires_read_first(tmp_path):
     assert "error: file has not been read yet" in block["content"]
 
 
-def test_execute_one_tool_call_edit_rejected_by_user(tmp_path):
+async def test_execute_one_tool_call_edit_rejected_by_user(tmp_path) -> None:
     p = tmp_path / "a.txt"
     p.write_text("hello", encoding="utf-8")
     ctx = ToolContext(cwd=tmp_path)
     ctx.read_state.record(p, "hello")  # mark as read to skip the read-before-edit check
     reg = _registry(_tool("file_edit"))
-    state = RuntimeState(asker=lambda request: False)  # reject every confirm
-    block, _ = _run(
+    state = RuntimeState(asker=_async_false)  # reject every confirm
+    block, _ = await _run(
         _call("file_edit", file_path="a.txt", old_string="hello", new_string="hi"),
         ctx,
         state,
@@ -228,18 +254,18 @@ def test_execute_one_tool_call_edit_rejected_by_user(tmp_path):
 # ---- execute_one_tool_call: ask dispatch -----------------------------------
 
 
-def test_execute_one_tool_call_bash_rejected_by_user(tmp_path):
+async def test_execute_one_tool_call_bash_rejected_by_user(tmp_path) -> None:
     reg = _registry(_tool("bash"))
-    state = RuntimeState(asker=lambda request: False)
-    block, _ = _run(_call("bash", command="touch a.txt"), ToolContext(cwd=tmp_path), state, reg)
+    state = RuntimeState(asker=_async_false)
+    block, _ = await _run(_call("bash", command="touch a.txt"), ToolContext(cwd=tmp_path), state, reg)
     assert block["is_error"] is True
     assert "error: command rejected by user" in block["content"]
 
 
-def test_execute_one_tool_call_ask_user_question_intercepted(tmp_path):
+async def test_execute_one_tool_call_ask_user_question_intercepted(tmp_path) -> None:
     reg = _registry()
-    state = RuntimeState(asker=lambda request: 1)  # pick item 1 (choice requests return an index)
-    block, _ = _run(
+    state = RuntimeState(asker=_async_one)  # pick item 1 (choice requests return an index)
+    block, _ = await _run(
         _call("ask_user_question", prompt="Pick one", options=["Option A", "Option B"]),
         ToolContext(cwd=tmp_path),
         state,
@@ -253,26 +279,26 @@ def test_execute_one_tool_call_ask_user_question_intercepted(tmp_path):
 # ---- approve_plan ----------------------------------------------------------
 
 
-def test_approve_plan_approves_and_switches_mode():
-    state = RuntimeState(permission_mode="plan", asker=lambda request: True)
-    assert approve_plan(state, "plan text") is True
+async def test_approve_plan_approves_and_switches_mode() -> None:
+    state = RuntimeState(permission_mode="plan", asker=_async_true)
+    assert await approve_plan(state, "plan text") is True
     assert state.permission_mode == "default"
 
 
-def test_approve_plan_rejects_keeps_mode():
-    state = RuntimeState(permission_mode="plan", asker=lambda request: False)
-    assert approve_plan(state, "plan text") is False
+async def test_approve_plan_rejects_keeps_mode() -> None:
+    state = RuntimeState(permission_mode="plan", asker=_async_false)
+    assert await approve_plan(state, "plan text") is False
     assert state.permission_mode == "plan"
 
 
 # ---- fullAccess mode --------------------------------------------------------
 
 
-def test_full_access_allows_bash_even_dangerous_patterns(tmp_path):
+async def test_full_access_allows_bash_even_dangerous_patterns(tmp_path) -> None:
     """fullAccess bypasses the dangerous-command deny list: the mode is an explicit
     blanket approval, so even rm -rf runs without prompting."""
     reg = _registry(_tool("bash"))
-    block, _ = _run(
+    block, _ = await _run(
         _call("bash", command="rm -rf /tmp/x"),
         ToolContext(cwd=tmp_path),
         RuntimeState(permission_mode="fullAccess"),
@@ -281,12 +307,12 @@ def test_full_access_allows_bash_even_dangerous_patterns(tmp_path):
     assert block["is_error"] is False
 
 
-def test_full_access_allows_file_write_without_confirmation(tmp_path):
+async def test_full_access_allows_file_write_without_confirmation(tmp_path) -> None:
     reg = _registry(_tool("file_write"))
     state = RuntimeState(permission_mode="fullAccess")
     # No asker injected: a confirmation attempt would go through the typer fallback and
     # fail on the null stdin -- reaching "ok" proves no ask happened.
-    block, _ = _run(
+    block, _ = await _run(
         _call("file_write", file_path="new.txt", content="hi"),
         ToolContext(cwd=tmp_path),
         state,
@@ -296,12 +322,12 @@ def test_full_access_allows_file_write_without_confirmation(tmp_path):
     assert block["content"] == "ok"
 
 
-def test_full_access_still_asks_ask_user_question(tmp_path):
+async def test_full_access_still_asks_ask_user_question(tmp_path) -> None:
     """ask_user_question's ask is the interaction itself, not a gate: even fullAccess
     routes it through the confirmation UI."""
     reg = _registry()
-    state = RuntimeState(permission_mode="fullAccess", asker=lambda request: 1)
-    block, _ = _run(
+    state = RuntimeState(permission_mode="fullAccess", asker=_async_one)
+    block, _ = await _run(
         _call("ask_user_question", prompt="Pick one", options=["A", "B"]),
         ToolContext(cwd=tmp_path),
         state,
@@ -312,13 +338,13 @@ def test_full_access_still_asks_ask_user_question(tmp_path):
     assert '"A"' in block["content"]
 
 
-def test_cycle_permission_mode_includes_full_access():
+def test_cycle_permission_mode_includes_full_access() -> None:
     state = RuntimeState(permission_mode="plan")
     assert state.cycle_permission_mode() == "fullAccess"
     assert state.cycle_permission_mode() == "default"  # wraps around
 
 
-def test_state_setters_notify_preference_persistence_only_on_change():
+def test_state_setters_notify_preference_persistence_only_on_change() -> None:
     state = RuntimeState()
     calls: list[tuple[str, str]] = []
     state.on_preferences_changed = lambda: calls.append((state.permission_mode, state.model))
@@ -331,15 +357,15 @@ def test_state_setters_notify_preference_persistence_only_on_change():
     assert calls == [("plan", "deepseek-v4-flash"), ("plan", "mock-model")]
 
 
-def test_execute_plan_boundary_calls_skips_other_tools(tmp_path):
+async def test_execute_plan_boundary_calls_skips_other_tools(tmp_path) -> None:
     reg = _registry(
         _tool("read_file", read_only=True),
         _tool("exit_plan_mode", output="approved"),
     )
-    state = RuntimeState(permission_mode="plan", asker=lambda request: True)
+    state = RuntimeState(permission_mode="plan", asker=_async_true)
     wire, _ = _collecting_wire()
     calls = [_call("read_file"), _call("exit_plan_mode", plan_summary="my plan")]
-    blocks = execute_plan_boundary_calls(calls, ToolContext(cwd=tmp_path), state, reg, wire)
+    blocks = await execute_plan_boundary_calls(calls, ToolContext(cwd=tmp_path), state, reg, wire)
     assert blocks is not None
     # Same-turn tools other than exit_plan_mode are skipped and get an error block
     assert blocks[0]["is_error"] is True
@@ -349,18 +375,22 @@ def test_execute_plan_boundary_calls_skips_other_tools(tmp_path):
     assert state.permission_mode == "default"
 
 
-def test_execute_one_tool_call_short_circuits_when_abort_event_is_set(tmp_path):
+async def test_execute_one_tool_call_short_circuits_when_abort_event_is_set(tmp_path) -> None:
     """When abort_event is set during confirmation of tool 1, tool 1 is marked as
     interrupted and subsequent tools in the batch are skipped without prompting or running."""
     ran: list[str] = []
     prompts: list[dict] = []
 
     def make_tracked(name: str) -> Tool:
-        return Tool(name, name, run=lambda args, ctx: ran.append(name) or "ok")
+        async def _record(args: dict, ctx: object) -> str:
+            ran.append(name)
+            return "ok"
+
+        return Tool(name, name, run=_record)
 
     reg = _registry(make_tracked("bash"), make_tracked("file_write"))
 
-    def aborting_asker(request):
+    async def aborting_asker(request):
         prompts.append(request)
         state.abort_event.set()
         return False
@@ -369,8 +399,8 @@ def test_execute_one_tool_call_short_circuits_when_abort_event_is_set(tmp_path):
     ctx = ToolContext(cwd=tmp_path, state=state)
     wire, events = _collecting_wire()
 
-    b1 = execute_one_tool_call(_call("bash", command="touch 1"), ctx, state, reg, wire)
-    b2 = execute_one_tool_call(
+    b1 = await execute_one_tool_call(_call("bash", command="touch 1"), ctx, state, reg, wire)
+    b2 = await execute_one_tool_call(
         _call("file_write", file_path="a.txt", content="hi"), ctx, state, reg, wire
     )
 

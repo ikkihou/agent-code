@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
-import queue
 import re
-import socket
-import threading
-import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -48,40 +45,42 @@ def _is_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) 
     return any(address in network for network in _BLOCKED_NETWORKS)
 
 
-def _resolve_host(host: str, signal: CancellationSignal | None = None) -> list[str]:
-    """Resolve ``host`` via ``socket.getaddrinfo`` on a daemon thread bounded by ``DNS_TIMEOUT_S``."""
+async def _resolve_host(host: str, signal: CancellationSignal | None = None) -> list[str]:
+    """Resolve ``host`` via ``loop.getaddrinfo`` bounded by ``DNS_TIMEOUT_S``."""
     if signal is not None and signal.is_set():
         raise ValueError("request interrupted by user")
 
-    addresses: list[str] = []
-    errors: list[BaseException] = []
+    loop = asyncio.get_running_loop()
+    lookup = asyncio.ensure_future(loop.getaddrinfo(host, None))
+    watcher: asyncio.Future[None] | None = None
+    if signal is not None:
 
-    def lookup() -> None:
-        try:
-            infos = socket.getaddrinfo(host, None)
-        except Exception as exc:
-            errors.append(exc)
-            return
-        addresses.extend(str(info[4][0]) for info in infos)
+        async def _poll_abort() -> None:
+            while not signal.is_set():
+                await asyncio.sleep(_POLL_INTERVAL_S)
 
-    thread = threading.Thread(target=lookup, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + DNS_TIMEOUT_S
-    while thread.is_alive():
+        watcher = asyncio.ensure_future(_poll_abort())
+    try:
+        done, _ = await asyncio.wait(
+            [lookup, *(w for w in (watcher,) if w is not None)],
+            timeout=DNS_TIMEOUT_S,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
         if signal is not None and signal.is_set():
             raise ValueError("request interrupted by user")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        thread.join(timeout=min(_POLL_INTERVAL_S, remaining) if signal is not None else remaining)
-    if thread.is_alive():
-        raise ValueError(f"dns resolution timed out for host: {host}")
-    if errors:
-        raise ValueError(f"could not resolve host: {host}")
-    return addresses
+        if lookup not in done:
+            raise ValueError(f"dns resolution timed out for host: {host}")
+        infos = lookup.result()
+        return [str(info[4][0]) for info in infos]
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"could not resolve host: {host}") from exc
+    finally:
+        lookup.cancel()
+        if watcher is not None:
+            watcher.cancel()
 
 
-def _validate_url(url: str, signal: CancellationSignal | None = None) -> None:
+async def _validate_url(url: str, signal: CancellationSignal | None = None) -> None:
     """Validate URL syntax and block private, loopback, or internal addresses (SSRF guard)."""
     if signal is not None and signal.is_set():
         raise ValueError("request interrupted by user")
@@ -108,16 +107,13 @@ def _validate_url(url: str, signal: CancellationSignal | None = None) -> None:
             raise ValueError(f"blocked private address: {host}")
         return
 
-    try:
-        resolved = _resolve_host(host) if signal is None else _resolve_host(host, signal=signal)
-    except TypeError:
-        resolved = _resolve_host(host)
+    resolved = await _resolve_host(host, signal=signal)
     for address in resolved:
         if _is_blocked_address(ipaddress.ip_address(address)):
             raise ValueError(f"url resolves to a private address: {address}")
 
 
-def _http_get_with_abort(
+async def _http_get_with_abort(
     url: str,
     *,
     headers: dict[str, str],
@@ -125,45 +121,36 @@ def _http_get_with_abort(
     params: dict[str, str] | None = None,
     signal: CancellationSignal | None = None,
 ) -> httpx.Response:
-    """Perform an HTTP GET request on a daemon thread so ``signal`` interrupts stalled sockets."""
+    """Perform an HTTP GET request, aborting stalled reads within one poll interval."""
     if signal is not None and signal.is_set():
         raise ValueError("request interrupted by user")
 
-    if signal is None:
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            resp = client.get(url, headers=headers, params=params)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        get_task = asyncio.ensure_future(
+            client.get(url, headers=headers, params=params)
+        )
+        watcher: asyncio.Future[None] | None = None
+        if signal is not None:
+
+            async def _poll_abort() -> None:
+                while not signal.is_set():
+                    await asyncio.sleep(_POLL_INTERVAL_S)
+
+            watcher = asyncio.ensure_future(_poll_abort())
+        try:
+            done, _ = await asyncio.wait(
+                [get_task, *(w for w in (watcher,) if w is not None)],
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if signal is not None and signal.is_set():
+                raise ValueError("request interrupted by user")
+            resp = get_task.result()
             resp.raise_for_status()
             return resp
-
-    client = httpx.Client(timeout=timeout, follow_redirects=True)
-    result_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
-
-    def fetch() -> None:
-        try:
-            resp = client.get(url, headers=headers, params=params)
-            resp.raise_for_status()
-            result_queue.put(("ok", resp))
-        except Exception as exc:
-            result_queue.put(("err", exc))
-
-    worker = threading.Thread(target=fetch, daemon=True)
-    worker.start()
-    try:
-        while True:
-            if signal.is_set():
-                raise ValueError("request interrupted by user")
-            try:
-                kind, payload = result_queue.get(timeout=_POLL_INTERVAL_S)
-            except queue.Empty:
-                continue
-            if kind == "err":
-                if signal.is_set():
-                    raise ValueError("request interrupted by user") from None
-                raise payload
-            return payload
-    finally:
-        client.close()
-        worker.join(timeout=0.1)
+        finally:
+            get_task.cancel()
+            if watcher is not None:
+                watcher.cancel()
 
 
 def _html_to_markdown(html: str) -> str:
@@ -175,20 +162,20 @@ def _html_to_markdown(html: str) -> str:
     return converter.handle(html).strip()
 
 
-def web_fetch(args: dict[str, Any], ctx: ToolContext) -> str:
+async def web_fetch(args: dict[str, Any], ctx: ToolContext) -> str:
     """Fetch an HTTP(S) URL and return its content as Markdown or plain text."""
     url = args.get("url", "")
     if not url:
         return "error: missing required argument 'url'"
     signal = ctx.state.abort_event if ctx.state is not None else None
     try:
-        _validate_url(url, signal=signal)
+        await _validate_url(url, signal=signal)
     except ValueError as exc:
         return f"error: {exc}"
 
     headers = {"User-Agent": WEB_USER_AGENT, "Accept": "text/html,text/*;q=0.9,*/*;q=0.5"}
     try:
-        resp = _http_get_with_abort(
+        resp = await _http_get_with_abort(
             url,
             headers=headers,
             timeout=WEB_FETCH_TIMEOUT_S,
@@ -227,7 +214,7 @@ def _unwrap_ddg_url(href: str) -> str:
     return href
 
 
-def _duckduckgo_search(
+async def _duckduckgo_search(
     query: str,
     max_results: int,
     *,
@@ -235,7 +222,7 @@ def _duckduckgo_search(
 ) -> list[dict[str, str]]:
     """Query DuckDuckGo's HTML endpoint and return ``[{"title": ..., "url": ...}]``."""
     headers = {"User-Agent": WEB_USER_AGENT}
-    resp = _http_get_with_abort(
+    resp = await _http_get_with_abort(
         "https://html.duckduckgo.com/html/",
         headers=headers,
         params={"q": query},
@@ -259,7 +246,7 @@ def _duckduckgo_search(
     return results
 
 
-def web_search(args: dict[str, Any], ctx: ToolContext) -> str:
+async def web_search(args: dict[str, Any], ctx: ToolContext) -> str:
     """Search the web via DuckDuckGo and format the top results."""
     query = args.get("query", "")
     if not query:
@@ -267,7 +254,7 @@ def web_search(args: dict[str, Any], ctx: ToolContext) -> str:
     max_results = max(1, min(int(args.get("max_results", 5)), 10))
     signal = ctx.state.abort_event if ctx.state is not None else None
     try:
-        results = _duckduckgo_search(query, max_results=max_results, signal=signal)
+        results = await _duckduckgo_search(query, max_results=max_results, signal=signal)
     except (httpx.HTTPError, ValueError) as exc:
         return f"error: {exc}"
     if not results:

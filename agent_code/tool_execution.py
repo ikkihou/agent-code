@@ -60,11 +60,11 @@ def _truncate_diff(diff: str, max_lines: int = DIFF_PROMPT_MAX_LINES) -> str:
     return f"{shown}\n... ({len(lines) - max_lines} lines omitted)"
 
 
-def approve_plan(state: RuntimeState, plan_text: str) -> bool:
+async def approve_plan(state: RuntimeState, plan_text: str) -> bool:
     """Ask the user to approve ``plan_text``; on approval, return to ``default`` mode."""
     if state.abort_event.is_set():
         return False
-    if confirm_plan(state, plan_text) and not state.abort_event.is_set():
+    if await confirm_plan(state, plan_text) and not state.abort_event.is_set():
         state.set_permission_mode("default")
         return True
     return False
@@ -131,7 +131,7 @@ def _edit_preflight(call: ToolCall, ctx: ToolContext) -> tuple[EditPreview | Non
     return _validate_file_edit(path, path_str, old_content, call.arguments, ctx)
 
 
-def _confirm_or_intercept_ask(
+async def _confirm_or_intercept_ask(
     call: ToolCall,
     edit_preview: EditPreview | None,
     state: RuntimeState,
@@ -154,21 +154,23 @@ def _confirm_or_intercept_ask(
                 markup=False,
             )
         )
-        if not confirm_edit(state, edit_preview.path, detail=diff):
+        if not await confirm_edit(state, edit_preview.path, detail=diff):
             return _error_block(call.id, "error: edit rejected by user"), True
     elif call.name == "bash":
         command = str(call.arguments.get("command", ""))
         wire.send(CommandPreview(command=command))
-        if not confirm_command(state, command):
+        if not await confirm_command(state, command):
             return _error_block(call.id, "error: command rejected by user"), True
     elif call.name in ("web_fetch", "web_search"):
         detail = str(call.arguments.get("url") or call.arguments.get("query") or call.arguments)
-        if not confirm_tool_use(state, call.name, detail):
+        if not await confirm_tool_use(state, call.name, detail):
             return _error_block(call.id, "error: tool use rejected by user"), True
     elif call.name == "ask_user_question":
         options = call.arguments.get("options", [])
         labels = [str(o) for o in options] if isinstance(options, list) else []
-        selected = prompt_single_choice(state, str(call.arguments.get("prompt", "")), labels)
+        selected = await prompt_single_choice(
+            state, str(call.arguments.get("prompt", "")), labels
+        )
         content = (
             "User skipped the question." if selected is None else f'User selected: "{selected}"'
         )
@@ -220,7 +222,7 @@ def _complete_call(
     return block
 
 
-def execute_one_tool_call(
+async def execute_one_tool_call(
     call: ToolCall,
     ctx: ToolContext,
     state: RuntimeState,
@@ -256,7 +258,7 @@ def execute_one_tool_call(
     if decision.behavior == "deny":
         return _complete_call(wire, call, _error_block(call.id, f"error: {decision.message}"))
 
-    pre_hooks = run_tool_hooks(
+    pre_hooks = await run_tool_hooks(
         "PreToolUse",
         call.name,
         call.arguments,
@@ -280,7 +282,7 @@ def execute_one_tool_call(
 
     if call.name == "exit_plan_mode":
         plan_summary = str(call.arguments.get("plan_summary", ""))
-        if not approve_plan(state, plan_summary):
+        if not await approve_plan(state, plan_summary):
             if state.abort_event.is_set():
                 return _complete_call(
                     wire,
@@ -298,7 +300,7 @@ def execute_one_tool_call(
             return _complete_call(wire, call, _error_block(call.id, preflight_err))
 
     if decision.behavior == "ask":
-        block, declined = _confirm_or_intercept_ask(call, edit_preview, state, wire)
+        block, declined = await _confirm_or_intercept_ask(call, edit_preview, state, wire)
         if state.abort_event.is_set():
             return _complete_call(
                 wire,
@@ -308,7 +310,7 @@ def execute_one_tool_call(
         if block is not None:
             return _complete_call(wire, call, block, outcome="declined" if declined else "")
 
-    result = tools.run(call, ctx)
+    result = await tools.run(call, ctx)
     is_aborted = state.abort_event.is_set()
     block = {
         "type": "tool_result",
@@ -319,7 +321,7 @@ def execute_one_tool_call(
     _complete_call(wire, call, block)
 
     if not result.is_error and not is_aborted:
-        for hook in run_tool_hooks(
+        for hook in await run_tool_hooks(
             "PostToolUse",
             call.name,
             call.arguments,
@@ -350,7 +352,7 @@ def partition_tool_calls(calls: list[ToolCall], tools: ToolRegistry) -> list[lis
     return batches
 
 
-def execute_plan_boundary_calls(
+async def execute_plan_boundary_calls(
     calls: list[ToolCall],
     ctx: ToolContext,
     state: RuntimeState,
@@ -367,7 +369,7 @@ def execute_plan_boundary_calls(
     blocks: list[dict[str, Any]] = []
     for call in calls:
         if call is exit_call:
-            blocks.append(execute_one_tool_call(call, ctx, state, tools, wire))
+            blocks.append(await execute_one_tool_call(call, ctx, state, tools, wire))
             continue
         skipped_content = (
             "Skipped because exit_plan_mode is waiting for approval. "

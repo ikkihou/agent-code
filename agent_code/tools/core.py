@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,7 +22,7 @@ class ToolContext:
     state: RuntimeState | None = None
 
 
-ToolFunc = Callable[[dict[str, Any], ToolContext], str]
+ToolFunc = Callable[[dict[str, Any], ToolContext], Awaitable[str]]
 
 
 @dataclass
@@ -63,7 +63,7 @@ class ToolRegistry:
         """Look up a tool by name, or return None if unregistered."""
         return self._tools.get(name)
 
-    def run(self, call: ToolCall, context: ToolContext) -> ToolResult:
+    async def run(self, call: ToolCall, context: ToolContext) -> ToolResult:
         """Execute ``call`` and return a ToolResult (returns an error result if unknown)."""
         tool = self._tools.get(call.name)
         if tool is None:
@@ -72,4 +72,6 @@ class ToolRegistry:
                 content=f"unknown tool: {call.name}",
                 is_error=True,
             )
-        return ToolResult(tool_call_id=call.id, content=tool.run(call.arguments, context))
+        return ToolResult(
+            tool_call_id=call.id, content=await tool.run(call.arguments, context)
+        )

@@ -11,7 +11,7 @@ from agent_code.hooks import _run_hook_command
 from agent_code.shell_runner import decode_subprocess_output
 
 
-def test_run_hook_command_uses_utf8_for_non_gbk_stdin_and_stdout(tmp_path: Path) -> None:
+async def test_run_hook_command_uses_utf8_for_non_gbk_stdin_and_stdout(tmp_path: Path) -> None:
     text = "hello \U0001f60a"
     command = (
         f'"{sys.executable}" -c "import json,sys; '
@@ -19,7 +19,7 @@ def test_run_hook_command_uses_utf8_for_non_gbk_stdin_and_stdout(tmp_path: Path)
         "sys.stdout.write(data['tool_input']['text'])\""
     )
 
-    success, output = _run_hook_command(
+    success, output = await _run_hook_command(
         command,
         {"tool_input": {"text": text}},
         tmp_path,
@@ -37,7 +37,7 @@ def test_decode_subprocess_output_falls_back_to_preferred_legacy_encoding(
     assert decode_subprocess_output("\u4e2d\u6587".encode("gbk")) == "\u4e2d\u6587"
 
 
-def test_run_hook_command_aborts_promptly_when_signal_is_set(tmp_path: Path) -> None:
+async def test_run_hook_command_aborts_promptly_when_signal_is_set(tmp_path: Path) -> None:
     import threading
     import time
 
@@ -45,7 +45,9 @@ def test_run_hook_command_aborts_promptly_when_signal_is_set(tmp_path: Path) -> 
     threading.Timer(0.1, signal.set).start()
     command = f'"{sys.executable}" -c "import time; time.sleep(10)"'
     started = time.monotonic()
-    success, output = _run_hook_command(command, {"event": "PreToolUse"}, tmp_path, signal=signal)
+    success, output = await _run_hook_command(
+        command, {"event": "PreToolUse"}, tmp_path, signal=signal
+    )
     elapsed = time.monotonic() - started
 
     assert success is False

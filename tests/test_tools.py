@@ -51,9 +51,9 @@ def test_public_api_importable() -> None:
     assert Tool is not None
 
 
-def test_tool_registry_run_unknown_tool() -> None:
+async def test_tool_registry_run_unknown_tool() -> None:
     registry = ToolRegistry()
-    result = registry.run(
+    result = await registry.run(
         ToolCall(id="1", name="nope", arguments={}),
         ToolContext(cwd=Path()),
     )
@@ -117,7 +117,7 @@ def test_read_text_file_decodes_gbk_source(tmp_path) -> None:
     assert encoding == "gb18030"
 
 
-def test_file_edit_preserves_gbk_encoding(tmp_path) -> None:
+async def test_file_edit_preserves_gbk_encoding(tmp_path) -> None:
     """A GBK source file must stay GBK after an edit; it must not be silently rewritten as UTF-8."""
     from agent_code.fs_safety import read_text_file
     from agent_code.tools.edit import file_edit
@@ -127,7 +127,7 @@ def test_file_edit_preserves_gbk_encoding(tmp_path) -> None:
     ctx = ToolContext(cwd=tmp_path)
     ctx.read_state.record(p, read_text_file(p)[0])
 
-    out = file_edit(
+    out = await file_edit(
         {"file_path": "src.py", "old_string": "print(1)", "new_string": "print(2)"},
         ctx,
     )
@@ -138,7 +138,7 @@ def test_file_edit_preserves_gbk_encoding(tmp_path) -> None:
     assert p.read_bytes().decode("gbk") == "# 中文注释\nprint(2)\n"
 
 
-def test_read_file_tool_reads_gbk_without_mojibake(tmp_path) -> None:
+async def test_read_file_tool_reads_gbk_without_mojibake(tmp_path) -> None:
     from agent_code.fs_safety import SkipPolicy
     from agent_code.tools.read import read_file
 
@@ -146,10 +146,10 @@ def test_read_file_tool_reads_gbk_without_mojibake(tmp_path) -> None:
     p.write_text("中文内容\n", encoding="gbk", newline="")
     ctx = ToolContext(cwd=tmp_path, skip_policy=SkipPolicy())
 
-    assert read_file({"path": "notes.md"}, ctx) == "中文内容\n"
+    assert await read_file({"path": "notes.md"}, ctx) == "中文内容\n"
 
 
-def test_read_file_offset_limit_numbers_lines(tmp_path) -> None:
+async def test_read_file_offset_limit_numbers_lines(tmp_path) -> None:
     from agent_code.fs_safety import SkipPolicy
     from agent_code.tools.read import read_file
 
@@ -157,11 +157,11 @@ def test_read_file_offset_limit_numbers_lines(tmp_path) -> None:
     p.write_text("\n".join(f"line {i}" for i in range(1, 11)) + "\n", encoding="utf-8")
     ctx = ToolContext(cwd=tmp_path, skip_policy=SkipPolicy())
 
-    out = read_file({"path": "lines.txt", "offset": 4, "limit": 3}, ctx)
+    out = await read_file({"path": "lines.txt", "offset": 4, "limit": 3}, ctx)
     assert out == "4\tline 4\n5\tline 5\n6\tline 6"
 
 
-def test_read_file_offset_allows_file_over_whole_file_cap(tmp_path) -> None:
+async def test_read_file_offset_allows_file_over_whole_file_cap(tmp_path) -> None:
     from agent_code.fs_safety import SkipPolicy
     from agent_code.tools.read import read_file
 
@@ -169,12 +169,12 @@ def test_read_file_offset_allows_file_over_whole_file_cap(tmp_path) -> None:
     p.write_text("x" * 50 + "\n" + ("data\n" * 60000), encoding="utf-8")  # > 256 KiB
     ctx = ToolContext(cwd=tmp_path, skip_policy=SkipPolicy())
 
-    out = read_file({"path": "big.txt", "offset": 1, "limit": 2}, ctx)
+    out = await read_file({"path": "big.txt", "offset": 1, "limit": 2}, ctx)
     assert out.split("\n")[0] == "1\t" + "x" * 50
     assert out.split("\n")[1] == "2\tdata"
 
 
-def test_read_file_offset_rejects_bad_values(tmp_path) -> None:
+async def test_read_file_offset_rejects_bad_values(tmp_path) -> None:
     from agent_code.fs_safety import SkipPolicy
     from agent_code.tools.read import read_file
 
@@ -183,17 +183,17 @@ def test_read_file_offset_rejects_bad_values(tmp_path) -> None:
     ctx = ToolContext(cwd=tmp_path, skip_policy=SkipPolicy())
 
     assert (
-        read_file({"path": "lines.txt", "offset": 0}, ctx)
+        await read_file({"path": "lines.txt", "offset": 0}, ctx)
         == "error: offset must be >= 1 (1-indexed)"
     )
     assert (
-        read_file({"path": "lines.txt", "offset": "x"}, ctx)
+        await read_file({"path": "lines.txt", "offset": "x"}, ctx)
         == "error: offset/limit must be integers"
     )
-    assert read_file({"path": "lines.txt", "offset": 99}, ctx) == ""
+    assert await read_file({"path": "lines.txt", "offset": 99}, ctx) == ""
 
 
-def test_read_file_ranged_read_refuses_files_over_upper_bound(tmp_path, monkeypatch) -> None:
+async def test_read_file_ranged_read_refuses_files_over_upper_bound(tmp_path, monkeypatch) -> None:
     from agent_code.fs_safety import SkipPolicy
     from agent_code.tools import read as read_module
     from agent_code.tools.read import read_file
@@ -203,5 +203,5 @@ def test_read_file_ranged_read_refuses_files_over_upper_bound(tmp_path, monkeypa
     monkeypatch.setattr(read_module, "RANGED_READ_MAX_BYTES", 5)
     ctx = ToolContext(cwd=tmp_path, skip_policy=SkipPolicy())
 
-    out = read_file({"path": "big.txt", "offset": 1, "limit": 2}, ctx)
+    out = await read_file({"path": "big.txt", "offset": 1, "limit": 2}, ctx)
     assert out.startswith("error: file too large for a ranged read")

@@ -18,7 +18,7 @@ def format_todo_list(items: list[TodoItem]) -> str:
     )
 
 
-def todo_write(args: dict[str, Any], ctx: ToolContext) -> str:
+async def todo_write(args: dict[str, Any], ctx: ToolContext) -> str:
     """Replace the session's todo list and remind the model if verification is missing."""
     state = ctx.state
     if state is None:

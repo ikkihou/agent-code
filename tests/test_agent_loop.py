@@ -35,6 +35,15 @@ def _compaction_count(sink: _RecordingSink) -> int:
     return sum(isinstance(event, ContextCompacted) for event in sink.events)
 
 
+async def _echo_async(args: dict[str, Any], ctx: Any = None) -> str:
+    """Awaitable echo handler backing the test ``echo`` tool."""
+    return _echo_text(args)
+
+
+def _echo_text(args: dict[str, Any]) -> str:
+    return str(args.get("text", ""))
+
+
 def _test_tools() -> ToolRegistry:
     """Default tools plus a local ``echo`` helper used to drive tool-call loop tests."""
     registry = default_tools()
@@ -42,7 +51,7 @@ def _test_tools() -> ToolRegistry:
         Tool(
             name="echo",
             description="Return the input text (test helper).",
-            run=lambda args, ctx: str(args.get("text", "")),
+            run=_echo_async,
             is_read_only=True,
         )
     )

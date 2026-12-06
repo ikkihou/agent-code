@@ -6,15 +6,15 @@ from agent_code import approval
 from agent_code.runtime import RuntimeState
 
 
-def test_confirm_command_uses_structured_request_for_interactive_asker() -> None:
+async def test_confirm_command_uses_structured_request_for_interactive_asker() -> None:
     requests: list[dict[str, Any]] = []
 
-    def asker(request: Any) -> bool:
+    async def asker(request: Any) -> Any:
         requests.append(request)
         return True
 
     state = RuntimeState(asker=asker)
-    assert approval.confirm_command(state, "echo hi") is True
+    assert await approval.confirm_command(state, "echo hi") is True
 
     assert requests == [
         {
@@ -27,15 +27,15 @@ def test_confirm_command_uses_structured_request_for_interactive_asker() -> None
     ]
 
 
-def test_prompt_single_choice_uses_structured_request_for_interactive_asker() -> None:
+async def test_prompt_single_choice_uses_structured_request_for_interactive_asker() -> None:
     requests: list[dict[str, Any]] = []
 
-    def asker(request: Any) -> str:
+    async def asker(request: Any) -> Any:
         requests.append(request)
         return "2"
 
     state = RuntimeState(asker=asker)
-    assert approval.prompt_single_choice(state, "Pick one", ["A", "B"]) == "B"
+    assert await approval.prompt_single_choice(state, "Pick one", ["A", "B"]) == "B"
 
     assert requests == [
         {
@@ -47,15 +47,15 @@ def test_prompt_single_choice_uses_structured_request_for_interactive_asker() ->
     ]
 
 
-def test_confirm_edit_passes_detail_in_request() -> None:
+async def test_confirm_edit_passes_detail_in_request() -> None:
     requests: list[dict[str, Any]] = []
 
-    def asker(request: Any) -> bool:
+    async def asker(request: Any) -> Any:
         requests.append(request)
         return True
 
     state = RuntimeState(asker=asker)
-    assert approval.confirm_edit(state, "a.py", detail="--- a/a.py\n+++ b/a.py\n") is True
+    assert await approval.confirm_edit(state, "a.py", detail="--- a/a.py\n+++ b/a.py\n") is True
 
     assert requests == [
         {

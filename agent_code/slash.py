@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -276,7 +277,9 @@ def _cmd_loop_add(args: list[str], ctx: SlashContext) -> SlashResult:
             message="Missing --every. Usage: /loop add <slash-or-prompt> --every <60s|5m|2h>",
         )
     tool_ctx = ToolContext(cwd=ctx.cwd, state=ctx.state)
-    msg = cron_create({"slash": slash, "every_seconds": every_seconds, "label": label}, tool_ctx)
+    msg = asyncio.run(
+        cron_create({"slash": slash, "every_seconds": every_seconds, "label": label}, tool_ctx)
+    )
     return SlashResult(handled=True, message=msg)
 
 
@@ -285,10 +288,8 @@ def _cmd_loop_list(_args: list[str], ctx: SlashContext) -> SlashResult:
     from .tools import ToolContext
     from .tools.cron import cron_list
 
-    return SlashResult(
-        handled=True,
-        message=cron_list({}, ToolContext(cwd=ctx.cwd, state=ctx.state)),
-    )
+    msg = asyncio.run(cron_list({}, ToolContext(cwd=ctx.cwd, state=ctx.state)))
+    return SlashResult(handled=True, message=msg)
 
 
 def _cmd_loop_cancel(args: list[str], ctx: SlashContext) -> SlashResult:
@@ -298,10 +299,10 @@ def _cmd_loop_cancel(args: list[str], ctx: SlashContext) -> SlashResult:
 
     if not args:
         return SlashResult(handled=True, message="Usage: /loop cancel <id>")
-    return SlashResult(
-        handled=True,
-        message=cron_cancel({"id": args[0]}, ToolContext(cwd=ctx.cwd, state=ctx.state)),
+    msg = asyncio.run(
+        cron_cancel({"id": args[0]}, ToolContext(cwd=ctx.cwd, state=ctx.state))
     )
+    return SlashResult(handled=True, message=msg)
 
 
 def _cmd_loop(args: list[str], ctx: SlashContext) -> SlashResult:

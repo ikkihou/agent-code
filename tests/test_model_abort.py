@@ -118,7 +118,7 @@ async def test_abort_returns_promptly_when_the_stream_read_stalls() -> None:
     assert released.is_set()
 
 
-def test_bash_run_sync_aborts_promptly_when_signal_is_set(tmp_path: Any) -> None:
+async def test_bash_run_sync_aborts_promptly_when_signal_is_set(tmp_path: Any) -> None:
     import sys
 
     from agent_code.shell_runner import run_sync
@@ -126,7 +126,7 @@ def test_bash_run_sync_aborts_promptly_when_signal_is_set(tmp_path: Any) -> None
     signal = threading.Event()
     threading.Timer(0.1, signal.set).start()
     started = time.monotonic()
-    out = run_sync(
+    out = await run_sync(
         f'"{sys.executable}" -c "import time; time.sleep(10)"',
         tmp_path,
         timeout=15,

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,6 @@ from .tool_execution import (
 from .tools import ToolContext, ToolRegistry
 from .wire import ContextCompacted, Line, PromptEcho, TextDelta, ThinkingDelta, Wire
 
-_PARALLEL_READONLY_WORKERS = 4
 _MAX_CONTINUATIONS = 2
 _REPEAT_TOOL_WARN_THRESHOLD = 3
 _REPEAT_TOOL_STOP_THRESHOLD = 4
@@ -182,7 +181,7 @@ async def _stream_model_step(
     return response, streamed_parts
 
 
-def _find_continuation_prompt(
+async def _find_continuation_prompt(
     response: ModelResponse,
     final_text: str,
     continuation_count: int,
@@ -221,7 +220,7 @@ def _find_continuation_prompt(
         "cwd": str(cwd),
         "continuation_count": continuation_count,
     }
-    for hook in run_event_hooks("Stop", payload, cwd, signal=signal):
+    for hook in await run_event_hooks("Stop", payload, cwd, signal=signal):
         if signal is not None and signal.is_set():
             return None
         if not hook["success"] and hook["output"].strip():
@@ -244,7 +243,7 @@ def _tool_calls_signature(tool_calls: list[ToolCall]) -> tuple[tuple[str, str], 
     return tuple((call.name, _canonical_tool_args(call.arguments)) for call in tool_calls)
 
 
-def _execute_tool_batch(
+async def _execute_tool_batch(
     tool_calls: list[ToolCall],
     ctx: ToolContext,
     state: RuntimeState,
@@ -252,22 +251,23 @@ def _execute_tool_batch(
     wire: Wire,
 ) -> list[dict[str, Any]]:
     """Run tool calls in ``tool_use`` order, parallelizing consecutive read-only groups."""
-    plan_blocks = execute_plan_boundary_calls(tool_calls, ctx, state, tools, wire)
+    plan_blocks = await execute_plan_boundary_calls(tool_calls, ctx, state, tools, wire)
     if plan_blocks is not None:
         return plan_blocks
 
     result_blocks: list[dict[str, Any]] = []
     for batch in partition_tool_calls(tool_calls, tools):
         if len(batch) == 1:
-            result_blocks.append(execute_one_tool_call(batch[0], ctx, state, tools, wire))
+            result_blocks.append(
+                await execute_one_tool_call(batch[0], ctx, state, tools, wire)
+            )
         else:
-            with ThreadPoolExecutor(max_workers=_PARALLEL_READONLY_WORKERS) as executor:
-                results = list(
-                    executor.map(
-                        lambda call: execute_one_tool_call(call, ctx, state, tools, wire),
-                        batch,
-                    )
+            results = await asyncio.gather(
+                *(
+                    execute_one_tool_call(call, ctx, state, tools, wire)
+                    for call in batch
                 )
+            )
             result_blocks.extend(results)
     return result_blocks
 
@@ -355,7 +355,7 @@ async def run_agent(
                 continue
 
             if state.permission_mode == "plan" and final.strip():
-                approved = approve_plan(state, final)
+                approved = await approve_plan(state, final)
                 if state.abort_event.is_set():
                     if session is not None:
                         session.append_messages([messages[-1]])
@@ -371,7 +371,7 @@ async def run_agent(
                     session.append_messages(messages[-2:])
                 continue
 
-            continuation = _find_continuation_prompt(
+            continuation = await _find_continuation_prompt(
                 response,
                 final,
                 continuation_count,
@@ -411,7 +411,7 @@ async def run_agent(
             last_tool_signature = current_sig
             repeat_tool_count = 1
 
-        tool_result_blocks = _execute_tool_batch(
+        tool_result_blocks = await _execute_tool_batch(
             response.tool_calls,
             ctx,
             state,

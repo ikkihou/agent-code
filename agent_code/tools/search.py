@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,7 @@ from ..shell_runner import decode_subprocess_output
 from .core import Tool, ToolContext
 
 
-def glob(args: dict[str, Any], ctx: ToolContext) -> str:
+async def glob(args: dict[str, Any], ctx: ToolContext) -> str:
     """Find files matching ``pattern`` under cwd, sorted by modification time (newest first)."""
     pattern = args.get("pattern", "")
     if not pattern:
@@ -39,7 +39,7 @@ def glob(args: dict[str, Any], ctx: ToolContext) -> str:
     return truncate_output("\n".join(lines) or "(no matches)")
 
 
-def grep(args: dict[str, Any], ctx: ToolContext) -> str:
+async def grep(args: dict[str, Any], ctx: ToolContext) -> str:
     """Search file contents by regular expression using ripgrep or a Python fallback."""
     pattern = args.get("pattern", "")
     if not pattern:
@@ -54,11 +54,13 @@ def grep(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"error: {exc}"
 
     if shutil.which("rg"):
-        return _grep_ripgrep(pattern, base, glob_arg, ignore_case, ctx)
-    return _grep_python(pattern, base, glob_arg, ignore_case, ctx)
+        return await _grep_ripgrep(pattern, base, glob_arg, ignore_case, ctx)
+    return await asyncio.to_thread(
+        _grep_python, pattern, base, glob_arg, ignore_case, ctx
+    )
 
 
-def _grep_ripgrep(
+async def _grep_ripgrep(
     pattern: str,
     base: Path,
     glob_arg: str | None,
@@ -75,14 +77,19 @@ def _grep_ripgrep(
         cmd.extend(["--glob", glob_arg])
     cmd.extend([pattern, str(base)])
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=30)
-    except (subprocess.TimeoutExpired, OSError) as exc:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=30)
+    except (asyncio.TimeoutError, OSError) as exc:
         return f"error: {exc}"
 
     if proc.returncode not in (0, 1):
-        stderr_text = decode_subprocess_output(proc.stderr)
+        stderr_text = decode_subprocess_output(stderr_b)
         return f"error: rg: {stderr_text.strip() or proc.returncode}"
-    stdout = decode_subprocess_output(proc.stdout)
+    stdout = decode_subprocess_output(stdout_b)
     return truncate_output(_relativize_rg_output(stdout, ctx.cwd) or "(no matches)")
 
 
