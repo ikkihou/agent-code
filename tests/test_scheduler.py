@@ -1,4 +1,4 @@
-"""CronScheduler unit tests: pending queue draining and interval enforcement."""
+"""CronScheduler unit tests: due-job polling and interval enforcement."""
 
 from __future__ import annotations
 
@@ -7,29 +7,26 @@ from pathlib import Path
 from agent_code.scheduler import CronScheduler
 
 
-def test_drain_pending_returns_queued_prompts(tmp_path: Path) -> None:
-    sched = CronScheduler(tmp_path)
-    sched._pending.put("prompt A")
-    sched._pending.put("prompt B")
-
-    assert sched.drain_pending() == ["prompt A", "prompt B"]
-    assert sched.drain_pending() == []
-
-
-def test_enqueue_due_jobs_enqueues_fireable_job(tmp_path: Path) -> None:
+def test_poll_due_returns_fireable_job_once(tmp_path: Path) -> None:
     sched = CronScheduler(tmp_path)
     sched.add_job("/loop list", every_seconds=1)
 
-    sched._enqueue_due_jobs()
-    assert sched.drain_pending() == ["/loop list"]
+    assert sched.poll_due() == ["/loop list"]
+    assert sched.poll_due() == []
 
 
-def test_enqueue_due_jobs_respects_interval(tmp_path: Path) -> None:
+def test_poll_due_respects_interval(tmp_path: Path) -> None:
     sched = CronScheduler(tmp_path)
     sched.add_job("prompt", every_seconds=3600)
 
-    sched._enqueue_due_jobs()
-    assert sched.drain_pending() == ["prompt"]
+    assert sched.poll_due() == ["prompt"]
+    assert sched.poll_due() == []
 
-    sched._enqueue_due_jobs()
-    assert sched.drain_pending() == []
+
+def test_poll_due_returns_multiple_due_jobs(tmp_path: Path) -> None:
+    sched = CronScheduler(tmp_path)
+    sched.add_job("prompt A", every_seconds=1)
+    sched.add_job("prompt B", every_seconds=1)
+
+    assert sched.poll_due() == ["prompt A", "prompt B"]
+    assert sched.poll_due() == []

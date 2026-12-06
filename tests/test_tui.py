@@ -166,9 +166,12 @@ def _make_app(
             context_window=0,
         )
 
+    async def _noop_turn(line: str, wire: object) -> None:
+        pass
+
     return AgentApp(
         state,
-        run_turn=lambda line, wire: None,
+        run_turn=_noop_turn,
         make_slash_context=make_ctx,
         initial_output=initial_output,
         initial_transcript=initial_transcript,
@@ -205,7 +208,6 @@ def test_app_opens_slash_completion_menu(tmp_path: Path) -> None:
             await pilot.pause()
             assert app._prompt.text == "/help"
             assert completion.display is False
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -225,7 +227,6 @@ def test_app_accepts_completion_with_enter(tmp_path: Path) -> None:
             await pilot.press("enter")
             await pilot.pause()
             assert app._prompt.text == "/help"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -240,7 +241,6 @@ def test_app_submits_slash_command(tmp_path: Path) -> None:
             await pilot.pause()
             assert "Available commands" in _log_text(app)
             assert "/model" in _log_text(app)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -254,7 +254,6 @@ def test_app_echoes_user_prompt(tmp_path: Path) -> None:
             await pilot.press("enter")
             await pilot.pause()
             assert " hello" in _log_text(app)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -277,7 +276,6 @@ def test_app_tab_accepts_slash_completion_and_closes_menu(tmp_path: Path) -> Non
             await pilot.pause()
             assert app._prompt.text == expected
             assert menu.display is False
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -304,7 +302,6 @@ def test_app_shift_tab_cycles_permission_mode(tmp_path: Path) -> None:
             await pilot.pause()
             assert app._state.permission_mode == "fullAccess"
             assert prompt.has_class("mode-full")
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -330,7 +327,6 @@ def test_app_does_not_reappend_replayed_history(tmp_path: Path) -> None:
             text = _log_text(app)
             assert "BANNER" in text
             assert "old line" in text
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -353,7 +349,6 @@ def test_app_replays_history_at_the_log_width(tmp_path: Path) -> None:
             assert prompt_lines
             # The prompt bar is padded to the log width at commit time.
             assert len(prompt_lines[0]) >= width
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -381,7 +376,6 @@ def test_committed_blocks_keep_a_two_cell_gutter(tmp_path: Path) -> None:
             for block in log.children:
                 assert block.region.x == left + BLOCK_GUTTER
                 assert block.size.width == log.content_width()
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -399,7 +393,6 @@ def test_app_persists_live_chunks(tmp_path: Path) -> None:
             await pilot.pause()
             texts = [item.text for item in persisted if isinstance(item, OutputChunk)]
             assert any(" hello" in text for text in texts)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -425,7 +418,6 @@ def test_app_replays_structured_items_as_collapsibles(tmp_path: Path) -> None:
             assert app.query_one(ThinkingBlock).collapsed is True
             assert app.query_one(ToolCallBlock).collapsed is True
             assert "intro" in _log_text(app)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -447,7 +439,6 @@ def test_block_log_selects_text(tmp_path: Path) -> None:
             await pilot.pause()
 
             assert app.screen.get_selected_text() == "hello"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -466,7 +457,6 @@ def test_block_log_selects_across_lines(tmp_path: Path) -> None:
             await pilot.pause()
 
             assert app.screen.get_selected_text() == "world\nsecond"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -496,7 +486,6 @@ def test_block_selection_handles_wrapped_lines(tmp_path: Path) -> None:
 
             selected = app.screen.get_selected_text()
             assert selected is not None and selected != ""
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -516,7 +505,6 @@ def test_text_block_reports_selection_text(tmp_path: Path) -> None:
             result = block.get_selection(Selection.from_offsets(Offset(0, 0), Offset(5, 0)))
             assert result is not None
             assert result[0] == "hello"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -530,7 +518,6 @@ def test_selection_highlight_is_readable(tmp_path: Path) -> None:
             await pilot.pause()
             style = app.screen.get_component_rich_style("screen--selection")
             assert style.color != style.bgcolor
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -552,7 +539,6 @@ def test_ctrl_c_copies_the_selection_instead_of_quitting(tmp_path: Path) -> None
             assert app.clipboard == "hello"
             assert app.screen.get_selected_text() is None
             assert app.is_running
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -584,7 +570,6 @@ def test_app_renders_thinking_and_tool_as_collapsed_blocks(tmp_path: Path) -> No
             await pilot.pause()
             assert thinking.collapsed is False
             assert tool.collapsed is False
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -597,7 +582,6 @@ def test_thinking_block_shows_duration_in_title(tmp_path: Path) -> None:
             app._commit_item(ThinkingItem("pondering", duration=2.3))
             await pilot.pause()
             assert app.query_one(ThinkingBlock).title == "✻ Thought for 2.3s"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -610,7 +594,6 @@ def test_thinking_title_uses_milliseconds_under_a_second(tmp_path: Path) -> None
             app._commit_item(ThinkingItem("pondering", duration=0.184))
             await pilot.pause()
             assert app.query_one(ThinkingBlock).title == "✻ Thought for 184ms"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -632,7 +615,6 @@ def test_tool_title_summarizes_the_command_argument(tmp_path: Path) -> None:
             block = app.query_one(ToolCallBlock)
             assert block.title == "✓ bash · rg -n foo src"
             assert block.has_class("ok")
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -656,7 +638,6 @@ def test_thinking_block_is_borderless_and_transparent(tmp_path: Path) -> None:
             block = app.query_one(ThinkingBlock)
             assert block.styles.border_top[0] == ""
             assert block.styles.background.is_transparent
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -687,7 +668,6 @@ def test_block_log_puts_one_blank_row_between_blocks(tmp_path: Path) -> None:
             # and the TextBlock that follows it (not clobbered by #log > .text margin).
             assert blocks[2].styles.margin.top == 1
             assert blocks[2].region.y == blocks[1].region.bottom + 1
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -708,7 +688,6 @@ def test_code_block_keeps_one_blank_row_between_prose(tmp_path: Path) -> None:
             blocks = [child for child in log.children if isinstance(child, TextBlock)]
             assert [block.region.y for block in blocks] == [0, 2, 4]
             assert all(block.size.height == 2 for block in blocks)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -782,7 +761,6 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
                 TextBlock,
                 StepBlock,
             ]
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -801,7 +779,6 @@ def test_block_log_caps_mounted_widgets(tmp_path: Path) -> None:
             await pilot.pause()
             await pilot.pause()
             assert len(log.children) <= 3
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -846,7 +823,6 @@ def test_focusing_the_prompt_shows_the_hardware_cursor(tmp_path: Path) -> None:
                 assert "\x1b[?25h" in driver.written
             finally:
                 app._driver = original
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -857,7 +833,6 @@ def test_set_terminal_cursor_is_a_no_op_when_headless(tmp_path: Path) -> None:
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
             app.set_terminal_cursor(True)  # headless driver: must not raise
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -878,7 +853,6 @@ def test_terminal_cursor_tracks_the_prompt_caret(tmp_path: Path) -> None:
             await pilot.press("enter")
             await pilot.pause()
             assert app.cursor_position == prompt.cursor_screen_offset
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -893,9 +867,12 @@ def test_prompt_input_placeholders_oversized_paste_and_expands_on_submit(tmp_pat
 
     submitted_turns: list[str] = []
 
+    async def _record_turn(line: str, wire: object) -> None:
+        submitted_turns.append(line)
+
     async def run() -> None:
         app = _make_app(tmp_path)
-        app._run_turn = lambda line, wire: submitted_turns.append(line)
+        app._run_turn = _record_turn
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             prompt = app.query_one(PromptInput)
@@ -909,8 +886,6 @@ def test_prompt_input_placeholders_oversized_paste_and_expands_on_submit(tmp_pat
             await pilot.pause()
             assert "[Pasted text #1 +40 lines]" in _log_text(app)
             assert "line 39" not in _log_text(app)
-        app._job_queue.put("__EXIT__")
-        app._worker.join(timeout=2)
 
     asyncio.run(run())
     assert submitted_turns and "line 39" in submitted_turns[0]
@@ -964,7 +939,6 @@ def test_block_log_pauses_auto_scroll_when_scrolled_up_and_resumes_at_bottom(
             await pilot.pause()
             await pilot.pause()
             assert log.is_vertical_scroll_end
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -997,7 +971,6 @@ def test_block_log_rewraps_markdown_and_prompt_bars_on_resize(tmp_path: Path) ->
                 line for line in log.plain_text().splitlines() if "hello" in line
             ]
             assert prompt_lines_narrow and len(prompt_lines_narrow[0]) == narrow_width
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1016,7 +989,6 @@ def test_slash_permissions_command_updates_prompt_border(tmp_path: Path) -> None
             await pilot.pause()
             assert app._state.permission_mode == "plan"
             assert prompt.has_class("mode-plan")
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1070,7 +1042,6 @@ def test_completion_menu_renders_meta_and_respects_cursor_location(tmp_path: Pat
             await pilot.press("tab")
             await pilot.pause()
             assert app._prompt.text == "check readme.md\nsecond line"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1079,56 +1050,56 @@ def test_pending_confirm_prompt_supports_single_key_y_n(
     tmp_path: Path,
 ) -> None:
     """Confirm requests open OptionList, accept y/n or arrows+Enter, and swallow typing."""
-    import queue
 
     async def run() -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             menu = app.query_one("#completion", OptionList)
-            q1: queue.Queue[bool] = queue.Queue()
-            app._begin_prompt({"type": "confirm", "message": "Run bash?", "default": False}, q1)
+            task1 = asyncio.create_task(
+                app._ask({"type": "confirm", "message": "Run bash?", "default": False})
+            )
             await pilot.pause()
             assert menu.display is True
             assert menu.highlighted == 1  # default=False highlights "No"
 
             await pilot.press("y")
             await pilot.pause()
-            assert q1.get_nowait() is True
+            assert await task1 is True
             assert app._approval_ctrl is not None and not app._approval_ctrl.is_active
             assert menu.display is False
             assert app._prompt.text == ""
+            assert "Run bash? → yes" in _log_text(app)
 
-            q2: queue.Queue[bool] = queue.Queue()
-            app._begin_prompt({"type": "confirm", "message": "Apply edit?", "default": False}, q2)
+            task2 = asyncio.create_task(
+                app._ask({"type": "confirm", "message": "Apply edit?", "default": False})
+            )
             await pilot.pause()
 
             await pilot.press("n")
             await pilot.pause()
-            assert q2.get_nowait() is False
+            assert await task2 is False
             assert app._state.permission_mode == "default"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
 
 def test_pending_choice_prompt_supports_arrow_navigation_and_enter(tmp_path: Path) -> None:
     """Choice requests open OptionList without duplicating options in LiveArea."""
-    import queue
 
     async def run() -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            q: queue.Queue[str] = queue.Queue()
-            app._begin_prompt(
-                {
-                    "type": "choice",
-                    "question": "Pick a target",
-                    "labels": ["Alpha", "Beta"],
-                    "default": 0,
-                },
-                q,
+            task = asyncio.create_task(
+                app._ask(
+                    {
+                        "type": "choice",
+                        "question": "Pick a target",
+                        "labels": ["Alpha", "Beta"],
+                        "default": 0,
+                    }
+                )
             )
             await pilot.pause()
             menu = app.query_one("#completion", OptionList)
@@ -1138,10 +1109,9 @@ def test_pending_choice_prompt_supports_arrow_navigation_and_enter(tmp_path: Pat
             await pilot.press("down")
             await pilot.press("enter")
             await pilot.pause()
-            assert q.get_nowait() == "2"
+            assert await task == "2"
             assert menu.display is False
             assert "Pick a target → Beta" in _log_text(app)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1200,7 +1170,6 @@ def test_prompt_input_history_recall_and_draft_preservation(tmp_path: Path) -> N
             await pilot.press("down")
             await pilot.pause()
             assert app._prompt.text == "draft text"
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1242,7 +1211,6 @@ def test_ctrl_o_toggles_latest_collapsible_block_and_formats_edit_diff(
             await pilot.press("ctrl+o")
             await pilot.pause()
             assert block.collapsed is True
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1262,8 +1230,7 @@ def test_block_log_streams_open_paragraph_in_place_and_keeps_live_clean(
             live_panel = app.query_one(LivePanel)
 
             def feed(batch: list[WireEvent]) -> None:
-                app._event_queue.put(batch)
-                app._drain_events()
+                app._handle_batch(batch)
 
             # Stream an incomplete first paragraph: rendered in BlockLog immediately,
             # absent from LivePanel, and not yet written to the transcript sidecar.
@@ -1315,7 +1282,6 @@ def test_block_log_streams_open_paragraph_in_place_and_keeps_live_clean(
                 "ToolCallItem",
                 "OutputChunk",
             ]
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1379,7 +1345,6 @@ def test_resume_command_direct_switches_and_hot_reloads_session(tmp_path: Path) 
             await pilot.pause()
             updated_lines = target.transcript_path.read_text(encoding="utf-8").splitlines()
             assert len(updated_lines) > len(initial_sidecar_lines)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1429,7 +1394,6 @@ def test_resume_command_opens_interactive_picker_and_switches_on_enter(
             app._submit_text("/context")
             await pilot.pause()
             assert f"session: {older.session_id}" in _log_text(app)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1455,7 +1419,6 @@ def test_resume_picker_escape_cancels_without_switching(tmp_path: Path) -> None:
             assert menu.display is False
             assert app.session is None
             assert "Resume cancelled." in _log_text(app)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1474,21 +1437,19 @@ def test_completion_suggests_session_ids_for_resume_argument(tmp_path: Path) -> 
     assert "refactor parser" in suggestions[0].meta
 
 
-def test_ctrl_c_during_active_approval_prompt_aborts_turn_and_unblocks_worker(
+def test_ctrl_c_during_active_approval_prompt_aborts_turn_and_settles_default(
     tmp_path: Path,
 ) -> None:
-    """Pressing Ctrl+C while the worker is blocked in _ask_from_worker sets abort_event,
-    dismisses the approval menu, and unblocks the worker immediately."""
-    import threading
+    """Pressing Ctrl+C while a turn awaits an approval sets abort_event, dismisses the
+    menu, and settles the prompt with the cancel answer."""
+    turn_result: list[tuple[bool, bool]] = []
 
-    prompt_opened = threading.Event()
-    worker_result: list[tuple[bool, bool]] = []
-
-    def blocking_turn(line: str, wire: object) -> None:
-        ans = app._ask_from_worker(
+    async def blocking_turn(line: str, wire: object) -> None:
+        assert app._state.asker is not None
+        ans = await app._state.asker(
             {"type": "confirm", "message": "Run slow command?", "default": False}
         )
-        worker_result.append((bool(ans), app._state.abort_event.is_set()))
+        turn_result.append((bool(ans), app._state.abort_event.is_set()))
 
     async def run() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
@@ -1499,42 +1460,41 @@ def test_ctrl_c_during_active_approval_prompt_aborts_turn_and_unblocks_worker(
             for _ in range(30):
                 await pilot.pause(0.02)
                 if menu.display:
-                    prompt_opened.set()
                     break
-            assert prompt_opened.is_set()
+            assert menu.display is True
             assert app._approval_ctrl is not None and app._approval_ctrl.is_active
-            assert app._busy.is_set()
+            assert app._busy
 
             await pilot.press("ctrl+c")
             for _ in range(30):
                 await pilot.pause(0.02)
-                if not app._busy.is_set():
+                if not app._busy:
                     break
 
             assert not menu.display
             assert not app._approval_ctrl.is_active
-            assert not app._busy.is_set()
-            assert worker_result == [(False, True)]
+            assert not app._busy
+            assert turn_result == [(False, True)]
             assert app.is_running
-        app._job_queue.put("__EXIT__")
 
     app = _make_app(tmp_path)
     app._run_turn = blocking_turn
     asyncio.run(run())
 
 
-def test_external_abort_event_unblocks_ask_from_worker_and_dismisses_modal(
+def test_external_abort_event_settles_ask_and_dismisses_modal(
     tmp_path: Path,
 ) -> None:
-    """If abort_event is set externally while _ask_from_worker is waiting, the worker
-    unblocks within polling interval and cleans up the modal prompt on the UI thread."""
-    worker_result: list[str] = []
+    """If abort_event is set externally while a turn awaits a prompt, the await returns
+    the cancel answer within a polling interval and the modal is dismissed."""
+    turn_result: list[str] = []
 
-    def blocking_turn(line: str, wire: object) -> None:
-        ans = app._ask_from_worker(
+    async def blocking_turn(line: str, wire: object) -> None:
+        assert app._state.asker is not None
+        ans = await app._state.asker(
             {"type": "choice", "question": "Pick one", "labels": ["A", "B"], "default": 0}
         )
-        worker_result.append(str(ans))
+        turn_result.append(str(ans))
 
     async def run() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
@@ -1551,14 +1511,13 @@ def test_external_abort_event_unblocks_ask_from_worker_and_dismisses_modal(
             app._state.abort_event.set()
             for _ in range(30):
                 await pilot.pause(0.03)
-                if not app._busy.is_set() and not menu.display:
+                if not app._busy and not menu.display:
                     break
 
             assert not menu.display
             assert app._approval_ctrl is not None and not app._approval_ctrl.is_active
-            assert not app._busy.is_set()
-            assert worker_result == ["0"]
-        app._job_queue.put("__EXIT__")
+            assert not app._busy
+            assert turn_result == ["0"]
 
     app = _make_app(tmp_path)
     app._run_turn = blocking_turn
@@ -1581,7 +1540,7 @@ def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> N
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._busy.set()
+            app._busy = True
             try:
                 app._submit_text("/undo code.py")
                 app._submit_text(f"/resume {other_session.session_id}")
@@ -1593,8 +1552,7 @@ def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> N
                 assert target_file.read_text(encoding="utf-8") == "in-flight edit\n"
                 assert app.session is None
             finally:
-                app._busy.clear()
-        app._job_queue.put("__EXIT__")
+                app._busy = False
 
     asyncio.run(run())
 
@@ -1610,7 +1568,7 @@ def test_busy_submit_queues_in_live_panel_and_ctrl_j_promotes_to_steer(tmp_path:
             await pilot.pause()
             prompt = app.query_one(PromptInput)
             live = app.query_one(LivePanel)
-            app._busy.set()
+            app._busy = True
             try:
                 await pilot.press(*"focus on tests")
                 await pilot.press("enter")
@@ -1638,8 +1596,7 @@ def test_busy_submit_queues_in_live_panel_and_ctrl_j_promotes_to_steer(tmp_path:
             finally:
                 app._state.drain_steer()
                 app._state.drain_input()
-                app._busy.clear()
-        app._job_queue.put("__EXIT__")
+                app._busy = False
 
     asyncio.run(run())
 
@@ -1676,7 +1633,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
             self.seen_messages.append([dict(m) for m in messages])
             if self.calls == 1:
                 step1_started.set()
-                release_step1.wait(timeout=5.0)
+                await asyncio.to_thread(release_step1.wait, 5.0)
                 response = ModelResponse(
                     tool_calls=[
                         ToolCall(id="c1", name="glob", arguments={"pattern": "step1*"})
@@ -1698,16 +1655,14 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
     provider = _TwoStepBlockingProvider()
     app = _make_app(tmp_path)
 
-    def _run_turn(line: str, wire: Wire) -> None:
-        asyncio.run(
-            run_agent(
-                line,
-                provider,
-                default_tools(),
-                app._state,
-                cwd=tmp_path,
-                wire=wire,
-            )
+    async def _run_turn(line: str, wire: Wire) -> None:
+        await run_agent(
+            line,
+            provider,
+            default_tools(),
+            app._state,
+            cwd=tmp_path,
+            wire=wire,
         )
 
     app._run_turn = _run_turn
@@ -1722,7 +1677,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
                 if step1_started.is_set():
                     break
             assert step1_started.is_set()
-            assert app._busy.is_set()
+            assert app._busy
 
             # Submit while busy -> enters normal queue
             app._submit_text("steer instruction")
@@ -1739,17 +1694,16 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
             release_step1.set()
             for _ in range(60):
                 await pilot.pause(0.03)
-                if not app._busy.is_set():
+                if not app._busy:
                     break
 
-            assert not app._busy.is_set()
+            assert not app._busy
             assert provider.calls == 2
             log_plain = _log_text(app)
             assert "initial request" in log_plain
             assert "steer instruction" in log_plain
             assert "final steered reply" in log_plain
             assert "steering:" not in str(live.content)
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1871,7 +1825,6 @@ def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
             assert isinstance(step._title.label, Content) and len(step._title.label.spans) >= 4
             assert isinstance(tb._title.label, Content) and len(tb._title.label.spans) >= 3
             assert isinstance(tc._title.label, Content) and len(tc._title.label.spans) >= 4
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())
 
@@ -1912,8 +1865,7 @@ def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path:
             log = app.query_one(BlockLog)
 
             def feed(batch: list[WireEvent]) -> None:
-                app._event_queue.put(batch)
-                app._drain_events()
+                app._handle_batch(batch)
 
             body = "word " * ((STREAM_COALESCE_MIN_CHARS // 5) + 100)
             feed([TurnStarted(), TextDelta(body)])
@@ -1935,6 +1887,5 @@ def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path:
             committed = _log_text(app)
             assert "tail" in committed
             assert committed.count("word") == body.count("word")
-        app._job_queue.put("__EXIT__")
 
     asyncio.run(run())

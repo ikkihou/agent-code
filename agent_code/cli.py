@@ -304,7 +304,6 @@ def main_command(
     resolved_model, resolved_permission_mode = _resolve_preferences(session, model, permission_mode)
 
     scheduler = CronScheduler(resolved_cwd)
-    scheduler.start()
     slash_registry = default_slash_registry()
     system_prompt = build_system_prompt(cwd)
 
@@ -345,22 +344,20 @@ def main_command(
         active_session = new_session
         _bind_session_preferences(state, active_session)
 
-    def run_turn(line: str, wire: Wire) -> None:
+    async def run_turn(line: str, wire: Wire) -> None:
         # Fresh provider per turn: providers must not be cached across event loops.
         turn_provider = create_provider(state.provider, state.model, base_url)
-        asyncio.run(
-            run_agent(
-                line,
-                turn_provider,
-                tools,
-                state=state,
-                max_steps=max_steps,
-                cwd=resolved_cwd,
-                session=active_session,
-                system_prompt=system_prompt,
-                wire=wire,
-                budget=state.context_budget,
-            )
+        await run_agent(
+            line,
+            turn_provider,
+            tools,
+            state=state,
+            max_steps=max_steps,
+            cwd=resolved_cwd,
+            session=active_session,
+            system_prompt=system_prompt,
+            wire=wire,
+            budget=state.context_budget,
         )
 
     def make_slash_context() -> SlashContext:
@@ -385,7 +382,7 @@ def main_command(
         initial_output,
         initial_transcript=active_session.replay_items(),
         on_transcript=lambda item: active_session.append_transcript(item),
-        drain_pending=scheduler.drain_pending,
+        drain_pending=scheduler.poll_due,
         slash_registry=slash_registry,
         cwd=resolved_cwd,
         session=active_session,

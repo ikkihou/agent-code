@@ -1,15 +1,15 @@
-"""Textual REPL application orchestrating the worker thread, controllers, and widgets."""
+"""Textual REPL application orchestrating the turn loop, controllers, and widgets."""
 
 from __future__ import annotations
 
+import asyncio
 import os
-import queue
 import subprocess
 import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +18,9 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import OptionList
 
+from ..model import _ABORT_POLL_S
 from ..output import OutputChunk, Span, TranscriptItem
-from ..runtime import PromptFallback, PromptRequest, QueuedPrompt, RuntimeState
+from ..runtime import PromptRequest, QueuedPrompt, RuntimeState
 from ..session import Session
 from ..slash import SlashContext, SlashRegistry, dispatch_slash
 from ..wire import Line, PromptEcho, TurnEnded, TurnStarted, Wire, WireEvent
@@ -72,7 +73,7 @@ class AgentApp(App[None]):
     def __init__(
         self,
         state: RuntimeState,
-        run_turn: Callable[[str, Wire], None],
+        run_turn: Callable[[str, Wire], Awaitable[None]],
         make_slash_context: Callable[[], SlashContext],
         initial_output: OutputChunk | str = "",
         initial_transcript: list[TranscriptItem] | None = None,
@@ -98,11 +99,9 @@ class AgentApp(App[None]):
         self._on_session_changed = on_session_changed
 
         self._paste_cache = PasteCache()
-        self._job_queue: queue.Queue[QueuedPrompt | str] = queue.Queue()
-        self._busy = threading.Event()
-        self._event_queue: queue.Queue[list[WireEvent]] = queue.Queue()
-        self._wake_lock = threading.Lock()
-        self._wake_pending = False
+        self._job_queue: asyncio.Queue[QueuedPrompt | str] = asyncio.Queue()
+        self._busy = False
+        self._turn_task: asyncio.Task[None] | None = None
 
         self._transcript = TranscriptSink()
         self._live = self._transcript.live
@@ -134,7 +133,7 @@ class AgentApp(App[None]):
             yield StatusBar(self._state, self._cwd, id="status")
 
     def on_mount(self) -> None:
-        """Initialize controllers, replay initial history after layout, and start the worker."""
+        """Initialize controllers, replay initial history after layout, and start the turn loop."""
         self.call_after_refresh(self._replay_initial_items)
 
         self._prompt = self.query_one(PromptInput)
@@ -161,109 +160,107 @@ class AgentApp(App[None]):
         self._prompt.focus()
         self.set_terminal_cursor(True)
 
-        self._state.asker = self._ask_from_worker
-        self._worker = threading.Thread(target=self._work_loop, daemon=True)
-        self._worker.start()
+        self._state.asker = self._ask
+        self._turn_task = asyncio.create_task(self._job_loop())
+        self._wire_pending = False
         self.set_interval(0.12, self._tick_spinner)
+        if self._drain_pending is not None:
+            self.set_interval(1.0, self._poll_cron)
 
-    # ---- Worker thread & wire drain -----------------------------------------
+    # ---- Turn loop & wire drain ---------------------------------------------
 
     def _drain_pending_into_jobs(self) -> None:
         """Move any remaining steered or queued prompts from RuntimeState into ``_job_queue``."""
         for item in self._state.drain_steer():
-            self._job_queue.put(item)
+            self._job_queue.put_nowait(item)
         for item in self._state.drain_input():
-            self._job_queue.put(item)
+            self._job_queue.put_nowait(item)
 
-    def _work_loop(self) -> None:
-        """Background worker thread executing agent turns and draining due cron jobs."""
+    async def _job_loop(self) -> None:
+        """Run agent turns sequentially on the UI loop, draining queued and cron prompts."""
         while True:
-            if self._drain_pending is None:
-                job = self._job_queue.get()
-            else:
-                try:
-                    job = self._job_queue.get(timeout=1.0)
-                except queue.Empty:
-                    job = None
-
-            if job == "__EXIT__":
-                self._busy.clear()
-                break
-
-            if job is not None:
-                self._state.abort_event.clear()
-                self._busy.set()
-                try:
-                    wire = Wire()
-                    wire.sink = self._worker_sink
-                    if isinstance(job, QueuedPrompt):
-                        self._worker_sink([PromptEcho(job.display), TurnStarted()])
-                        prompt_text = job.prompt
-                    else:
-                        self._worker_sink([TurnStarted()])
-                        prompt_text = job
-                    self._run_turn(prompt_text, wire)
-                except Exception as exc:
-                    detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-                    self._worker_sink([Line(f"[error] {exc}\n{detail}")])
-                finally:
-                    self._worker_sink([TurnEnded()])
-                    self._drain_pending_into_jobs()
-                    if self._job_queue.empty():
-                        self._busy.clear()
-
             self._drain_pending_into_jobs()
-
-            if self._drain_pending is not None:
-                for prompt in self._drain_pending():
-                    self._enqueue_cron_prompt(prompt)
-
-    def _worker_sink(self, batch: list[WireEvent]) -> None:
-        """Enqueue a wire event batch and schedule at most one coalesced UI drain."""
-        self._event_queue.put(batch)
-        with self._wake_lock:
-            if self._wake_pending:
+            try:
+                job = await self._job_queue.get()
+            except asyncio.CancelledError:
                 return
-            self._wake_pending = True
+            if self._busy:
+                # A turn is already running: hold this job until it settles.
+                self._job_queue.put_nowait(job)
+                await asyncio.sleep(0.05)
+                continue
+            await self._run_job(job)
+
+    async def _run_job(self, job: QueuedPrompt | str) -> None:
+        """Execute one queued prompt as a turn and settle the busy state afterward."""
+        self._state.abort_event.clear()
+        self._busy = True
+        wire = Wire()
+        # notify defers draining to the next frame so adjacent TextDeltas coalesce.
+        wire.notify = lambda: self._schedule_wire_drain(wire)
         try:
-            self.call_from_thread(self._drain_events)
-        except RuntimeError:
-            pass
+            if isinstance(job, QueuedPrompt):
+                self._handle_batch([PromptEcho(job.display), TurnStarted()])
+                prompt_text = job.prompt
+            else:
+                self._handle_batch([TurnStarted()])
+                prompt_text = job
+            await self._run_turn(prompt_text, wire)
+        except asyncio.CancelledError:
+            self._handle_batch([TurnEnded()])
+            raise
+        except Exception as exc:
+            detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            self._handle_batch([Line(f"[error] {exc}\n{detail}")])
+        finally:
+            self._flush_wire(wire)
+            self._handle_batch([TurnEnded()])
+            self._busy = False
+
+    def _schedule_wire_drain(self, wire: Wire) -> None:
+        """Request at most one deferred wire drain per frame."""
+        if self._wire_pending:
+            return
+        self._wire_pending = True
+        self.call_after_refresh(self._flush_wire, wire)
+
+    def _flush_wire(self, wire: Wire) -> None:
+        """Apply all pending wire events to the widgets (runs on the UI loop)."""
+        self._wire_pending = False
+        batch = wire.drain()
+        if batch:
+            self._handle_batch(batch)
+
+    def _handle_batch(self, batch: list[WireEvent]) -> None:
+        """Apply a wire event batch to the widgets (runs on the UI loop)."""
+        for item in self._transcript.handle_batch(batch):
+            self._commit_item(item)
+        self.query_one(BlockLog).update_streaming_text(self._live.streaming_text())
+        self._refresh_live()
+        self._sync_status()
+
+    def _poll_cron(self) -> None:
+        """Dispatch any due cron prompts enqueued since the last poll."""
+        if self._drain_pending is None:
+            return
+        for prompt in self._drain_pending():
+            self._enqueue_cron_prompt(prompt)
 
     def _enqueue_cron_prompt(self, text: str) -> None:
-        """Dispatch a due cron prompt or slash command from the worker thread."""
+        """Dispatch a due cron prompt or slash command from the UI loop."""
         text = text.strip()
         if not text or text == "/exit":
             return
         if text.startswith("/"):
             result = dispatch_slash(text, self._current_slash_context())
             if result.handled and result.message:
-                self._worker_sink([Line(str(result.message))])
+                self._handle_batch([Line(str(result.message))])
             if result.should_query:
-                self._worker_sink([PromptEcho(result.prompt)])
-                self._job_queue.put(result.prompt)
+                self._handle_batch([PromptEcho(result.prompt)])
+                self._job_queue.put_nowait(result.prompt)
             return
-        self._worker_sink([PromptEcho(text)])
-        self._job_queue.put(text)
-
-    def _drain_events(self) -> None:
-        """Consume all queued wire event batches on the UI thread and update widgets."""
-        with self._wake_lock:
-            self._wake_pending = False
-        batches: list[list[WireEvent]] = []
-        while True:
-            try:
-                batches.append(self._event_queue.get_nowait())
-            except queue.Empty:
-                break
-        if not batches:
-            return
-        for batch in batches:
-            for item in self._transcript.handle_batch(batch):
-                self._commit_item(item)
-        self.query_one(BlockLog).update_streaming_text(self._live.streaming_text())
-        self._refresh_live()
-        self._sync_status()
+        self._handle_batch([PromptEcho(text)])
+        self._job_queue.put_nowait(text)
 
     def _tick_spinner(self) -> None:
         """Advance the LiveArea spinner frame while a turn is active."""
@@ -304,47 +301,60 @@ class AgentApp(App[None]):
 
     # ---- Interactive approval & choice prompts ------------------------------
 
-    def _ask_from_worker(self, request: PromptRequest | PromptFallback) -> Any:
-        """Block the worker thread until the user answers ``request`` or the turn is aborted."""
-        assert isinstance(request, dict)
-        default_cancel: Any = "0" if request.get("type") == "choice" else False
+    async def _ask(self, request: PromptRequest) -> Any:
+        """Await the user's answer to ``request``, racing the abort signal.
+
+        The approval menu resolves a ``Future`` from the UI loop; an abort set elsewhere
+        (a tool, a hook, an external signal) dismisses the modal and settles the default.
+        """
         if self._state.abort_event.is_set():
-            return default_cancel
-        result_queue: queue.Queue[Any] = queue.Queue()
-        try:
-            self.call_from_thread(self._begin_prompt, request, result_queue)
-        except RuntimeError:
-            return default_cancel
-        while True:
+            return self._default_answer(request)
+        choice = request.get("type") == "choice"
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+
+        def _resolve(option_index: int) -> None:
+            if future.done():
+                return
+            future.set_result(self._answer(request, option_index))
+            self._commit_item(self._answer_chunk(request, option_index))
+
+        if self._approval_ctrl is None:
+            return self._default_answer(request)
+        self._approval_ctrl.begin(request, on_resolve=_resolve)
+        while not future.done():
             try:
-                return result_queue.get(timeout=0.05)
-            except queue.Empty:
+                return await asyncio.wait_for(asyncio.shield(future), timeout=_ABORT_POLL_S)
+            except asyncio.TimeoutError:
                 if self._state.abort_event.is_set():
-                    try:
-                        self.call_from_thread(self._cancel_prompt_for_queue, result_queue)
-                    except RuntimeError:
-                        pass
-                    try:
-                        return result_queue.get(timeout=0.1)
-                    except queue.Empty:
-                        return default_cancel
+                    future.cancel()
+                    if self._approval_ctrl.is_active:
+                        self._approval_ctrl.handle_key("escape")
+                    return "0" if choice else False
+        return future.result()
 
-    def _begin_prompt(self, request: PromptRequest, result_queue: queue.Queue[Any]) -> None:
-        """Start an interactive approval or choice prompt via ApprovalController."""
-        if self._state.abort_event.is_set():
-            result_queue.put("0" if request.get("type") == "choice" else False)
-            return
-        if self._approval_ctrl is not None:
-            self._approval_ctrl.begin(request, result_queue)
+    @staticmethod
+    def _default_answer(request: PromptRequest) -> Any:
+        """Return the cancel answer for ``request`` (abort path)."""
+        return "0" if request.get("type") == "choice" else False
 
-    def _cancel_prompt_for_queue(self, result_queue: queue.Queue[Any]) -> None:
-        """Dismiss the active approval or choice prompt if it is waiting on ``result_queue``."""
-        if (
-            self._approval_ctrl is not None
-            and self._approval_ctrl.pending is not None
-            and self._approval_ctrl.pending.result_queue is result_queue
-        ):
-            self._approval_ctrl.handle_key("escape")
+    @staticmethod
+    def _answer(request: PromptRequest, option_index: int) -> Any:
+        """Map a 0-based option index to the answer value for ``request``."""
+        if request.get("type") == "choice":
+            labels = list(request.get("labels") or [])
+            return str(option_index + 1) if 0 <= option_index < len(labels) else "0"
+        return option_index == 0
+
+    @staticmethod
+    def _answer_chunk(request: PromptRequest, option_index: int) -> OutputChunk:
+        """Format the settled prompt and answer for the conversation log."""
+        from .modals.approval import format_prompt_answer
+
+        if request.get("type") == "choice":
+            labels = [str(label) for label in (request.get("labels") or [])]
+            answer = labels[option_index] if 0 <= option_index < len(labels) else "skip"
+            return format_prompt_answer(request, answer)
+        return format_prompt_answer(request, "yes" if option_index == 0 else "no")
 
     def _on_approval_changed(self, answer_chunk: OutputChunk | None) -> None:
         """Refresh UI panels when an approval prompt opens or resolves."""
@@ -365,12 +375,12 @@ class AgentApp(App[None]):
             return
 
         expanded = self._paste_cache.expand(text)
-        if self._busy.is_set():
+        if self._busy:
             self._state.enqueue_input(expanded, display=text)
             self._refresh_live()
         else:
             self._commit_item(render_user_prompt(text))
-            self._job_queue.put(expanded)
+            self._job_queue.put_nowait(expanded)
 
     def _current_slash_context(self) -> SlashContext:
         """Build the current SlashContext, keeping ``session_id`` synced with hot-reloads."""
@@ -383,7 +393,7 @@ class AgentApp(App[None]):
         """Execute a slash command locally and commit its output."""
         cmd_tokens = text[1:].strip().split()
         cmd_name = cmd_tokens[0] if cmd_tokens else ""
-        if self._busy.is_set() and cmd_name in ("resume", "undo"):
+        if self._busy and cmd_name in ("resume", "undo"):
             self._commit_item(OutputChunk(f"Cannot /{cmd_name} while a turn is running.\n"))
             return True
 
@@ -408,19 +418,19 @@ class AgentApp(App[None]):
             else:
                 self._commit_item(OutputChunk(str(result.message) + "\n"))
         if result.should_query:
-            if self._busy.is_set():
+            if self._busy:
                 self._state.enqueue_input(result.prompt, display=result.prompt)
                 self._refresh_live()
             else:
                 self._commit_item(render_user_prompt(result.prompt))
-                self._job_queue.put(result.prompt)
+                self._job_queue.put_nowait(result.prompt)
         if result.should_exit:
             self.exit()
         return True
 
     def _open_resume_picker(self) -> None:
         """Open an interactive OptionList menu to choose and hot-reload a saved session."""
-        if self._busy.is_set():
+        if self._busy:
             self._commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
             return
         ctx = self._current_slash_context()
@@ -435,7 +445,7 @@ class AgentApp(App[None]):
 
     def _switch_session(self, session_id: str, *, notice: str = "") -> bool:
         """Load ``session_id``, update runtime state, and hot-reload the conversation log."""
-        if self._busy.is_set():
+        if self._busy:
             self._commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
             return False
 
@@ -530,18 +540,18 @@ class AgentApp(App[None]):
         if self._copy_selection():
             return
         if self._approval_ctrl is not None and self._approval_ctrl.is_active:
-            if self._busy.is_set():
+            if self._busy:
                 self._state.abort_event.set()
             self._approval_ctrl.handle_key("escape")
             return
-        if self._busy.is_set():
+        if self._busy:
             self._state.abort_event.set()
         else:
             self.exit()
 
     def action_steer_queued(self) -> None:
         """Promote any queued user prompts into the mid-turn steer queue."""
-        if not self._busy.is_set():
+        if not self._busy:
             return
         if self._state.promote_to_steer() > 0:
             self._refresh_live()
@@ -572,7 +582,7 @@ def _pbcopy(text: str) -> None:
 
 def run_interactive_shell(
     state: RuntimeState,
-    run_turn: Callable[[str, Wire], None],
+    run_turn: Callable[[str, Wire], Awaitable[None]],
     make_slash_context: Callable[[], SlashContext],
     initial_output: OutputChunk | str = "",
     initial_transcript: list[TranscriptItem] | None = None,
@@ -583,7 +593,7 @@ def run_interactive_shell(
     session: Session | None = None,
     on_session_changed: Callable[[Session], None] | None = None,
 ) -> None:
-    """Launch the interactive Textual REPL and clean up the worker thread on exit."""
+    """Launch the interactive Textual REPL on its own event loop."""
     os.environ.setdefault("TEXTUAL_DISABLE_KITTY_KEY", "1")
     app = AgentApp(
         state,
@@ -603,6 +613,3 @@ def run_interactive_shell(
     finally:
         state.abort_event.set()
         state.asker = None
-        app._job_queue.put("__EXIT__")
-        if hasattr(app, "_worker") and app._worker.is_alive():
-            app._worker.join(timeout=1.0)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -236,7 +235,7 @@ def _parse_interval_seconds(raw: str) -> int:
 def _cmd_loop_add(args: list[str], ctx: SlashContext) -> SlashResult:
     """Create a recurring cron job from ``/loop add`` arguments."""
     from .tools import ToolContext
-    from .tools.cron import cron_create
+    from .tools.cron import create_job
 
     if not args:
         return SlashResult(
@@ -277,31 +276,27 @@ def _cmd_loop_add(args: list[str], ctx: SlashContext) -> SlashResult:
             message="Missing --every. Usage: /loop add <slash-or-prompt> --every <60s|5m|2h>",
         )
     tool_ctx = ToolContext(cwd=ctx.cwd, state=ctx.state)
-    msg = asyncio.run(
-        cron_create({"slash": slash, "every_seconds": every_seconds, "label": label}, tool_ctx)
-    )
+    msg = create_job({"slash": slash, "every_seconds": every_seconds, "label": label}, tool_ctx)
     return SlashResult(handled=True, message=msg)
 
 
 def _cmd_loop_list(_args: list[str], ctx: SlashContext) -> SlashResult:
     """List active cron jobs."""
     from .tools import ToolContext
-    from .tools.cron import cron_list
+    from .tools.cron import list_job_lines
 
-    msg = asyncio.run(cron_list({}, ToolContext(cwd=ctx.cwd, state=ctx.state)))
+    msg = list_job_lines(ToolContext(cwd=ctx.cwd, state=ctx.state))
     return SlashResult(handled=True, message=msg)
 
 
 def _cmd_loop_cancel(args: list[str], ctx: SlashContext) -> SlashResult:
     """Cancel a cron job by ID."""
     from .tools import ToolContext
-    from .tools.cron import cron_cancel
+    from .tools.cron import cancel_job
 
     if not args:
         return SlashResult(handled=True, message="Usage: /loop cancel <id>")
-    msg = asyncio.run(
-        cron_cancel({"id": args[0]}, ToolContext(cwd=ctx.cwd, state=ctx.state))
-    )
+    msg = cancel_job({"id": args[0]}, ToolContext(cwd=ctx.cwd, state=ctx.state))
     return SlashResult(handled=True, message=msg)
 
 

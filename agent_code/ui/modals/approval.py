@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import queue
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
 from rich.text import Text
 from textual.widgets import OptionList
@@ -97,9 +95,8 @@ class PendingPrompt:
     """Active confirmation or choice request awaiting user input on the UI thread."""
 
     request: PromptRequest
-    result_queue: queue.Queue[Any] | None = None
-    was_turn_active: bool = False
-    on_resolve: Callable[[int], None] | None = None
+    was_turn_active: bool
+    on_resolve: Callable[[int], None]
 
 
 class ApprovalController:
@@ -128,14 +125,12 @@ class ApprovalController:
     def begin(
         self,
         request: PromptRequest,
-        result_queue: queue.Queue[Any] | None = None,
         *,
-        on_resolve: Callable[[int], None] | None = None,
+        on_resolve: Callable[[int], None],
     ) -> None:
         """Open the interactive option menu and display the question and Live preview."""
         self.pending = PendingPrompt(
             request=request,
-            result_queue=result_queue,
             was_turn_active=self._live.turn_active,
             on_resolve=on_resolve,
         )
@@ -164,47 +159,21 @@ class ApprovalController:
         self._on_change(None)
 
     def resolve(self, option_index: int) -> None:
-        """Settle the active prompt with ``option_index`` and restore the UI state."""
+        """Settle the active prompt with ``option_index`` and restore the UI state.
+
+        ``on_resolve`` receives the 0-based option index; the caller maps it to an answer
+        and logs the answer chunk itself (see ``AgentApp._answer_chunk``).
+        """
         if self.pending is None:
             return
         pending = self.pending
-        request = pending.request
-        result_queue = pending.result_queue
-
-        if pending.on_resolve is not None:
-            self.pending = None
-            self._live.pending_preview = []
-            self._live.turn_active = pending.was_turn_active
-            self._menu.display = False
-            self._question_line.update(Text())
-            self._on_change(None)
-            pending.on_resolve(option_index)
-            return
-
-        assert result_queue is not None
-
-        if request.get("type") == "choice":
-            labels = [str(label) for label in (request.get("labels") or [])]
-            if 0 <= option_index < len(labels):
-                result_queue.put(str(option_index + 1))
-                answer = labels[option_index]
-            else:
-                result_queue.put("0")
-                answer = "skip"
-        elif option_index == 0:
-            result_queue.put(True)
-            answer = "yes"
-        else:
-            result_queue.put(False)
-            answer = "no"
-
-        answer_chunk = format_prompt_answer(request, answer)
         self.pending = None
         self._live.pending_preview = []
         self._live.turn_active = pending.was_turn_active
         self._menu.display = False
         self._question_line.update(Text())
-        self._on_change(answer_chunk)
+        self._on_change(None)
+        pending.on_resolve(option_index)
 
     def handle_key(self, key: str) -> bool:
         """Intercept all keys while a confirm/choice prompt is active."""

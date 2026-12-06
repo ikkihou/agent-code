@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from queue import Empty, Queue
 
 
 class CronJob:
@@ -98,16 +96,15 @@ def _parse_iso_timestamp(iso_str: str | None) -> float:
 
 
 class CronScheduler:
-    """Background daemon that queues due job prompts for the REPL worker to drain."""
+    """Interval scheduler polled by the frontend; it owns no thread of its own.
+
+    ``poll_due()`` is meant to be called once a second from the event loop (the Textual
+    app drives it with ``set_interval``). The one-shot CLI drains it explicitly.
+    """
 
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd
         self._jobs: list[CronJob] = _load_jobs(cwd)
-        self._pending: Queue[str] = Queue()
-        self._running = False
-        self._thread: threading.Thread | None = None
-        self._stop_event = threading.Event()
-        self._lock = threading.Lock()
 
     def add_job(self, slash: str, every_seconds: int, label: str = "") -> CronJob:
         """Create, persist, and return a new CronJob."""
@@ -117,70 +114,34 @@ class CronScheduler:
             every_seconds=every_seconds,
             label=label,
         )
-        with self._lock:
-            self._jobs.append(job)
-            _save_jobs(self.cwd, self._jobs)
+        self._jobs.append(job)
+        _save_jobs(self.cwd, self._jobs)
         return job
 
     def list_jobs(self) -> list[CronJob]:
         """Return a snapshot of all active CronJobs."""
-        with self._lock:
-            return list(self._jobs)
+        return list(self._jobs)
 
     def cancel_job(self, job_id: str) -> bool:
         """Remove a job by ID and persist the updated list; return True if found."""
-        with self._lock:
-            for index, job in enumerate(self._jobs):
-                if job.id == job_id:
-                    self._jobs.pop(index)
-                    _save_jobs(self.cwd, self._jobs)
-                    return True
+        for index, job in enumerate(self._jobs):
+            if job.id == job_id:
+                self._jobs.pop(index)
+                _save_jobs(self.cwd, self._jobs)
+                return True
         return False
 
-    def drain_pending(self) -> list[str]:
-        """Remove and return all due job prompts currently in the pending queue."""
-        items: list[str] = []
-        while not self._pending.empty():
-            try:
-                items.append(self._pending.get_nowait())
-            except Empty:
-                break
-        return items
-
-    def _enqueue_due_jobs(self) -> None:
-        """Check all jobs against the current time, enqueue due prompts, and update timestamps."""
-        now_ts = datetime.now(timezone.utc).timestamp()
+    def poll_due(self) -> list[str]:
+        """Return the prompts of all jobs that are due and update their timestamps."""
+        now = datetime.now(timezone.utc)
+        due: list[str] = []
         dirty = False
-        with self._lock:
-            for job in self._jobs:
-                last_ts = _parse_iso_timestamp(job.last_run_at or job.created_at)
-                if now_ts - last_ts > job.every_seconds:
-                    self._pending.put(job.slash)
-                    job.last_run_at = datetime.now(timezone.utc).isoformat()
-                    dirty = True
-            if dirty:
-                _save_jobs(self.cwd, self._jobs)
-
-    def _scheduler_loop(self) -> None:
-        """Poll for due jobs every second until stopped."""
-        while not self._stop_event.is_set():
-            self._stop_event.wait(1.0)
-            if self._stop_event.is_set():
-                break
-            self._enqueue_due_jobs()
-
-    def start(self) -> None:
-        """Start the background daemon thread if not already running."""
-        if self._running:
-            return
-        self._running = True
-        self._stop_event.clear()
-        self._thread = threading.Thread(target=self._scheduler_loop, daemon=True)
-        self._thread.start()
-
-    def stop(self) -> None:
-        """Signal the background daemon thread to stop."""
-        if not self._running:
-            return
-        self._running = False
-        self._stop_event.set()
+        for job in self._jobs:
+            last_ts = _parse_iso_timestamp(job.last_run_at or job.created_at)
+            if now.timestamp() - last_ts > job.every_seconds:
+                due.append(job.slash)
+                job.last_run_at = now.isoformat()
+                dirty = True
+        if dirty:
+            _save_jobs(self.cwd, self._jobs)
+        return due

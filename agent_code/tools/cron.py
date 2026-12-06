@@ -15,8 +15,8 @@ def _get_scheduler(ctx: ToolContext) -> CronScheduler:
     return CronScheduler(ctx.cwd)
 
 
-async def cron_create(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Create a recurring cron job from tool arguments."""
+def create_job(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Create a recurring cron job from arguments (synchronous)."""
     scheduler = _get_scheduler(ctx)
     slash = args.get("slash", "")
     every_seconds = int(args.get("every_seconds", 0))
@@ -29,8 +29,8 @@ async def cron_create(args: dict[str, Any], ctx: ToolContext) -> str:
     return f"Cron job created: {job.id} — every {every_seconds}s: {slash}"
 
 
-async def cron_list(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Format all scheduled cron jobs as a human-readable list."""
+def list_job_lines(ctx: ToolContext) -> str:
+    """Format all scheduled cron jobs as a human-readable list (synchronous)."""
     scheduler = _get_scheduler(ctx)
     jobs = scheduler.list_jobs()
     if not jobs:
@@ -43,8 +43,8 @@ async def cron_list(args: dict[str, Any], ctx: ToolContext) -> str:
     return "\n".join(lines)
 
 
-async def cron_cancel(args: dict[str, Any], ctx: ToolContext) -> str:
-    """Cancel a scheduled cron job by ID."""
+def cancel_job(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Cancel a scheduled cron job by ID (synchronous)."""
     scheduler = _get_scheduler(ctx)
     job_id = args.get("id", "")
     if not job_id:
@@ -52,6 +52,21 @@ async def cron_cancel(args: dict[str, Any], ctx: ToolContext) -> str:
     if scheduler.cancel_job(job_id):
         return f"Cron job cancelled: {job_id}"
     return f"error: job not found: {job_id}"
+
+
+async def cron_create(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Create a recurring cron job from tool arguments."""
+    return create_job(args, ctx)
+
+
+async def cron_list(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Format all scheduled cron jobs as a human-readable list."""
+    return list_job_lines(ctx)
+
+
+async def cron_cancel(args: dict[str, Any], ctx: ToolContext) -> str:
+    """Cancel a scheduled cron job by ID."""
+    return cancel_job(args, ctx)
 
 
 def tools() -> list[Tool]:
