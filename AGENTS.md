@@ -10,7 +10,7 @@
 
 Do not add architecture prose or design docs. The executable source of truth:
 
-- `tests/test_repo_contracts.py` — version pins, tool/permission metadata, layering, limits, gitignore, instruction-size budget.
+- `tests/test_repo_contracts.py` — version pins, tool/permission metadata, layering, limits, gitignore, instruction-size budget, and the async runtime (no OS threads in the package, `asyncio.run` confined to the CLI, `complete_stream` is an async iterator).
 - `tests/test_tools.py`, `tests/test_command_safety.py`, `tests/test_permission_flow.py` — registry, schemas, permission matrix.
 - `tests/test_agent_loop.py`, `tests/test_compaction.py`, `tests/test_session.py` — loop, compaction, replay.
 - `tests/test_output_render.py`, `tests/test_tui.py` — palette layering, rendering, UI state machines.

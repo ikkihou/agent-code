@@ -6,7 +6,6 @@ import asyncio
 import os
 import subprocess
 import sys
-import threading
 import time
 import traceback
 from collections.abc import Awaitable, Callable
@@ -78,7 +77,7 @@ class AgentApp(App[None]):
         initial_output: OutputChunk | str = "",
         initial_transcript: list[TranscriptItem] | None = None,
         on_transcript: Callable[[TranscriptItem], None] | None = None,
-        drain_pending: Callable[[], list[str]] | None = None,
+        poll_due: Callable[[], list[str]] | None = None,
         slash_registry: SlashRegistry | None = None,
         cwd: Path | None = None,
         session: Session | None = None,
@@ -92,7 +91,7 @@ class AgentApp(App[None]):
         self._run_turn = run_turn
         self._make_slash_context = make_slash_context
         self._on_transcript = on_transcript
-        self._drain_pending = drain_pending
+        self._poll_due = poll_due
         self._slash_registry = slash_registry
         self._cwd = cwd
         self._session = session
@@ -107,6 +106,7 @@ class AgentApp(App[None]):
         self._live = self._transcript.live
         self._completion_ctrl: CompletionController | None = None
         self._approval_ctrl: ApprovalController | None = None
+        self._clipboard_tasks: set[asyncio.Task[None]] = set()
 
         self._banner: OutputChunk | None = None
         self._initial_items: list[TranscriptItem] = list(initial_transcript or [])
@@ -164,12 +164,12 @@ class AgentApp(App[None]):
         self._turn_task = asyncio.create_task(self._job_loop())
         self._wire_pending = False
         self.set_interval(0.12, self._tick_spinner)
-        if self._drain_pending is not None:
+        if self._poll_due is not None:
             self.set_interval(1.0, self._poll_cron)
 
     # ---- Turn loop & wire drain ---------------------------------------------
 
-    def _drain_pending_into_jobs(self) -> None:
+    def _drain_steer_into_jobs(self) -> None:
         """Move any remaining steered or queued prompts from RuntimeState into ``_job_queue``."""
         for item in self._state.drain_steer():
             self._job_queue.put_nowait(item)
@@ -179,16 +179,11 @@ class AgentApp(App[None]):
     async def _job_loop(self) -> None:
         """Run agent turns sequentially on the UI loop, draining queued and cron prompts."""
         while True:
-            self._drain_pending_into_jobs()
+            self._drain_steer_into_jobs()
             try:
                 job = await self._job_queue.get()
             except asyncio.CancelledError:
                 return
-            if self._busy:
-                # A turn is already running: hold this job until it settles.
-                self._job_queue.put_nowait(job)
-                await asyncio.sleep(0.05)
-                continue
             await self._run_job(job)
 
     async def _run_job(self, job: QueuedPrompt | str) -> None:
@@ -233,6 +228,8 @@ class AgentApp(App[None]):
 
     def _handle_batch(self, batch: list[WireEvent]) -> None:
         """Apply a wire event batch to the widgets (runs on the UI loop)."""
+        if not self.is_running:
+            return
         for item in self._transcript.handle_batch(batch):
             self._commit_item(item)
         self.query_one(BlockLog).update_streaming_text(self._live.streaming_text())
@@ -241,9 +238,9 @@ class AgentApp(App[None]):
 
     def _poll_cron(self) -> None:
         """Dispatch any due cron prompts enqueued since the last poll."""
-        if self._drain_pending is None:
+        if self._poll_due is None:
             return
-        for prompt in self._drain_pending():
+        for prompt in self._poll_due():
             self._enqueue_cron_prompt(prompt)
 
     def _enqueue_cron_prompt(self, text: str) -> None:
@@ -506,7 +503,9 @@ class AgentApp(App[None]):
         """Copy ``text`` via OSC 52 and pipe to ``pbcopy`` on macOS."""
         super().copy_to_clipboard(text)
         if sys.platform == "darwin" and not self.is_headless:
-            threading.Thread(target=_pbcopy, args=(text,), daemon=True).start()
+            task = asyncio.create_task(asyncio.to_thread(_pbcopy, text))
+            self._clipboard_tasks.add(task)
+            task.add_done_callback(self._clipboard_tasks.discard)
 
     def on_text_selected(self) -> None:
         """Notify the user that Ctrl+C copies the active mouse selection."""
@@ -587,7 +586,7 @@ def run_interactive_shell(
     initial_output: OutputChunk | str = "",
     initial_transcript: list[TranscriptItem] | None = None,
     on_transcript: Callable[[TranscriptItem], None] | None = None,
-    drain_pending: Callable[[], list[str]] | None = None,
+    poll_due: Callable[[], list[str]] | None = None,
     slash_registry: SlashRegistry | None = None,
     cwd: Path | None = None,
     session: Session | None = None,
@@ -602,7 +601,7 @@ def run_interactive_shell(
         initial_output,
         initial_transcript,
         on_transcript,
-        drain_pending,
+        poll_due,
         slash_registry,
         cwd,
         session=session,

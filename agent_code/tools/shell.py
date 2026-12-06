@@ -17,7 +17,7 @@ async def bash(args: dict[str, Any], ctx: ToolContext) -> str:
     background = bool(args.get("background", False))
 
     if background:
-        result = start_background(command, ctx.cwd)
+        result = await start_background(command, ctx.cwd)
         return (
             f"Command running in background with ID: {result['background_id']}.\n"
             f"Output is being written to: {result['output_file']}\n"

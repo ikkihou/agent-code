@@ -382,7 +382,7 @@ def main_command(
         initial_output,
         initial_transcript=active_session.replay_items(),
         on_transcript=lambda item: active_session.append_transcript(item),
-        drain_pending=scheduler.poll_due,
+        poll_due=scheduler.poll_due,
         slash_registry=slash_registry,
         cwd=resolved_cwd,
         session=active_session,

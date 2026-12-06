@@ -211,6 +211,116 @@ def test_ui_is_split_into_subpackages() -> None:
     }
 
 
+# ---- Async runtime ----------------------------------------------------------
+
+
+def _in_function_calls(path: Path) -> set[str]:
+    """Return the dotted call names invoked as ``name(...)`` anywhere in ``path``."""
+    calls: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            calls.add(func.id)
+        elif isinstance(func, ast.Attribute):
+            parts: list[str] = [func.attr]
+            base = func.value
+            while isinstance(base, ast.Attribute):
+                parts.append(base.attr)
+                base = base.value
+            if isinstance(base, ast.Name):
+                parts.append(base.id)
+            calls.add(".".join(reversed(parts)))
+    return calls
+
+
+_THREAD_TYPES = {"threading.Thread", "threading.Timer"}
+
+
+def test_package_spawns_no_threads() -> None:
+    """Nothing in the package starts an OS thread: the CLI and TUI run on asyncio.
+
+    Blocking library calls go through ``asyncio.to_thread`` (the default executor),
+    and subprocesses through ``asyncio.create_subprocess_exec``.
+    """
+    offenders: list[str] = []
+    for path in _python_files(PACKAGE_ROOT):
+        calls = _in_function_calls(path)
+        if calls & _THREAD_TYPES:
+            offenders.append(str(path.relative_to(REPO_ROOT)))
+    assert offenders == []
+
+
+def test_thread_locks_live_only_in_pure_sync_modules() -> None:
+    """A ``threading.Lock`` guards state that is reachable from more than one loop.
+
+    Modules that always run on the live event loop keep no lock; the allowlist below
+    is the set of modules that own data structures exercised by concurrent callers.
+    """
+    allowed = {
+        "agent_code/wire.py",
+        "agent_code/fs_safety.py",
+        "agent_code/session.py",
+        "agent_code/file_history.py",
+        "agent_code/memory.py",
+        "agent_code/output.py",
+        "agent_code/context.py",
+    }
+    offenders: list[str] = []
+    for path in _python_files(PACKAGE_ROOT):
+        imports = _resolved_imports(path)
+        if "threading" not in imports:
+            continue
+        rel = str(path.relative_to(REPO_ROOT))
+        text = path.read_text(encoding="utf-8")
+        if "threading.Event" in text:
+            continue  # abort_event is shared with helper threads; see wire.py note
+        if rel not in allowed:
+            offenders.append(rel)
+    assert offenders == []
+
+
+def test_asyncio_run_is_confined_to_the_cli() -> None:
+    """Only the synchronous CLI entry may cross into an event loop with ``asyncio.run``."""
+    for path in _python_files(PACKAGE_ROOT):
+        if path.relative_to(REPO_ROOT) == Path("agent_code/cli.py"):
+            continue
+        assert "asyncio.run" not in path.read_text(encoding="utf-8"), path
+
+
+def test_model_provider_stream_is_async() -> None:
+    """The provider seam used by multi-LLM is an async iterator.
+
+    Every ``complete_stream`` implementation must be an ``async def`` generator that
+    yields ``ModelStreamEvent``; the agent loop consumes it with ``async for``.
+    """
+    source = (PACKAGE_ROOT / "model.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    def _iter_annotation(node: ast.expr | None) -> bool:
+        if isinstance(node, ast.Subscript):
+            node = node.value
+        return isinstance(node, ast.Name) and node.id == "AsyncIterator"
+
+    implementations = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "complete_stream":
+            if not _iter_annotation(node.returns):
+                raise AssertionError("a complete_stream stub must return AsyncIterator")
+        elif isinstance(node, ast.AsyncFunctionDef) and node.name == "complete_stream":
+            implementations += 1
+    assert implementations >= 2  # AnthropicProvider and MockProvider
+
+    agent = ast.parse((PACKAGE_ROOT / "agent.py").read_text(encoding="utf-8"))
+    async_for_targets = [n.iter for n in ast.walk(agent) if isinstance(n, ast.AsyncFor)]
+    assert any(
+        isinstance(target, ast.Call)
+        and isinstance(target.func, ast.Attribute)
+        and target.func.attr == "complete_stream"
+        for target in async_for_targets
+    ), "the agent loop must consume complete_stream with 'async for'"
+
+
 # ---- Stable limits and local state -----------------------------------------
 
 

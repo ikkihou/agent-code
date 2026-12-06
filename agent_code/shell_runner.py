@@ -7,7 +7,6 @@ import locale
 import os
 import signal as signal_mod
 import subprocess
-import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +24,17 @@ MINIMAL_ENV: dict[str, str] = {
 
 _BASH_OUTPUT_MAX_CHARS = 12000
 _POLL_INTERVAL_S = 0.05
+
+# Fire-and-forget tasks are kept referenced until they finish: an unreferenced task can
+# be garbage-collected mid-flight.
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _spawn_background(coro: Any) -> None:
+    """Run ``coro`` as a detached task held alive until completion."""
+    task: asyncio.Task[Any] = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
 
 
 @dataclass(frozen=True)
@@ -180,33 +190,45 @@ async def run_sync(
     return truncated if truncated else "(no output)"
 
 
-def start_background(command: str, cwd: Path) -> dict[str, Any]:
-    """Spawn ``command`` in the background and stream stdout/stderr to ``.bg/`` files."""
+async def start_background(command: str, cwd: Path) -> dict[str, Any]:
+    """Spawn ``command`` detached and stream stdout/stderr to ``.bg/`` files.
+
+    The process outlives this call: an orphaned waiter task reaps it and closes the
+    redirected files when it exits, so the tool never blocks on it.
+    """
     bg_id = f"bg-{uuid.uuid4().hex[:8]}"
     bg_dir = cwd / ".bg"
     bg_dir.mkdir(parents=True, exist_ok=True)
     out_path = bg_dir / f"{bg_id}.out"
     err_path = bg_dir / f"{bg_id}.err"
 
-    out_f = out_path.open("w", encoding="utf-8", errors="replace")
-    err_f = err_path.open("w", encoding="utf-8", errors="replace")
-
-    proc = subprocess.Popen(
-        command,
-        shell=True,
-        cwd=str(cwd),
-        env=MINIMAL_ENV,
-        stdin=subprocess.DEVNULL,
-        stdout=out_f,
-        stderr=err_f,
-    )
-
-    def wait_and_close() -> None:
-        proc.wait()
+    out_f = out_path.open("wb")
+    err_f = err_path.open("wb")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "/bin/bash" if os.name != "nt" else "bash",
+            "-c",
+            command,
+            cwd=str(cwd),
+            env=MINIMAL_ENV,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=out_f,
+            stderr=err_f,
+            start_new_session=(os.name != "nt"),
+        )
+    except BaseException:
         out_f.close()
         err_f.close()
+        raise
 
-    threading.Thread(target=wait_and_close, daemon=True).start()
+    async def _reap() -> None:
+        try:
+            await proc.wait()
+        finally:
+            out_f.close()
+            err_f.close()
+
+    _spawn_background(_reap())
 
     return {
         "background_id": bg_id,
