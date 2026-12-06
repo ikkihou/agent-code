@@ -48,18 +48,20 @@ def _load_jobs(cwd: Path) -> list[CronJob]:
     jobs: list[CronJob] = []
     for item in data.get("jobs", []):
         try:
-            jobs.append(
-                CronJob(
-                    job_id=item["id"],
-                    slash=item["slash"],
-                    every_seconds=item["every_seconds"],
-                    label=item.get("label", ""),
-                    last_run_at=item.get("last_run_at"),
-                    created_at=item.get("created_at"),
-                )
+            job = CronJob(
+                job_id=item["id"],
+                slash=item["slash"],
+                every_seconds=int(item["every_seconds"]),
+                label=item.get("label", ""),
+                last_run_at=item.get("last_run_at"),
+                created_at=item.get("created_at"),
             )
-        except KeyError, TypeError:
+        except KeyError, TypeError, ValueError:
             continue
+        # A non-positive interval would fire on every poll forever; reject it here so a
+        # hand-edited or stale file cannot spin the REPL.
+        if job.every_seconds > 0:
+            jobs.append(job)
     return jobs
 
 

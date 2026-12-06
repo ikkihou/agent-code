@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from agent_code.scheduler import CronScheduler
@@ -30,3 +31,26 @@ def test_poll_due_returns_multiple_due_jobs(tmp_path: Path) -> None:
 
     assert sched.poll_due() == ["prompt A", "prompt B"]
     assert sched.poll_due() == []
+
+
+def test_zero_interval_job_from_disk_never_fires(tmp_path: Path) -> None:
+    """A persisted job with a non-positive interval must be dropped, not fire every poll."""
+    agent_dir = tmp_path / ".agent"
+    agent_dir.mkdir()
+    (agent_dir / "cron.json").write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {"id": "zero", "slash": "/help", "every_seconds": 0},
+                    {"id": "neg", "slash": "/help", "every_seconds": -5},
+                    {"id": "ok", "slash": "keep", "every_seconds": 3600},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    sched = CronScheduler(tmp_path)
+
+    assert [job.id for job in sched.list_jobs()] == ["ok"]
+    assert sched.poll_due() == ["keep"]
