@@ -309,24 +309,32 @@ class AnthropicProvider:
         *,
         signal: CancellationSignal | None = None,
     ) -> AsyncIterator[ModelStreamEvent]:
-        """Stream deltas on the running event loop, aborting within one poll interval."""
+        """Stream deltas on the running event loop, aborting within one poll interval.
+
+        The SDK's stream wraps an async generator, so a pending ``__anext__`` must never
+        be cancelled just to check the abort flag: cancelling it closes the generator and
+        truncates the response mid-sentence. Instead one read task stays in flight across
+        polls; only a real abort cancels it.
+        """
         if signal is not None and signal.is_set():
             raise ModelRequestAborted()
 
         kwargs = self._build_request_kwargs(messages, tools, system)
         try:
             async with self.client.messages.stream(**kwargs) as stream:
+                pending: asyncio.Future[Any] = asyncio.ensure_future(stream.__anext__())
                 while True:
                     if signal is not None and signal.is_set():
+                        pending.cancel()
                         raise ModelRequestAborted()
-                    try:
-                        event = await asyncio.wait_for(
-                            stream.__anext__(), timeout=_ABORT_POLL_S
-                        )
-                    except asyncio.TimeoutError:
+                    done, _ = await asyncio.wait({pending}, timeout=_ABORT_POLL_S)
+                    if not done:
                         continue
+                    try:
+                        event = pending.result()
                     except StopAsyncIteration:
                         break
+                    pending = asyncio.ensure_future(stream.__anext__())
 
                     stream_event = _translate_sdk_delta(event)
                     if stream_event is not None:
@@ -339,7 +347,7 @@ class AnthropicProvider:
                     type="completed",
                     response=_to_model_response(await stream.get_final_message()),
                 )
-        except ModelRequestAborted:
+        except (ModelRequestAborted, asyncio.CancelledError):
             raise
         except Exception:
             if signal is not None and signal.is_set():

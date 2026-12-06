@@ -8,7 +8,9 @@ fake with a synchronous method passed whether or not the provider awaited it.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -79,6 +81,19 @@ def _text_stream(*parts: str) -> str:
         *_message_stop(),
     ]
     return _sse(events)
+
+
+class _SlowByteStream(httpx.AsyncByteStream):
+    """Deliver SSE bytes with a pause per line, so inter-event gaps exceed the poll."""
+
+    def __init__(self, body: str, delay: float) -> None:
+        self.body = body
+        self.delay = delay
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for line in self.body.splitlines(keepends=True):
+            await asyncio.sleep(self.delay)
+            yield line.encode()
 
 
 def _provider(handler: Any) -> AnthropicProvider:
@@ -218,6 +233,29 @@ async def test_tool_use_response_is_parsed() -> None:
     assert completed.response.tool_calls is not None
     call = completed.response.tool_calls[0]
     assert (call.id, call.name, call.arguments) == ("toolu_1", "glob", {"pattern": "*.py"})
+
+
+async def test_slow_stream_is_not_truncated_by_the_abort_poll() -> None:
+    """Regression: the abort poll must not cancel a pending read on the SDK's async
+    generator. Cancelling it closes the generator, so a reply whose tokens arrive slower
+    than the poll interval was silently cut off mid-sentence."""
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_SlowByteStream(_text_stream("Hello ", "there ", "this ", "is ", "long."), 0.07),
+        )
+
+    provider = _provider(handle)
+
+    events = await _collect(provider)
+
+    text = "".join(e.text for e in events if e.type == "text_delta")
+    assert text == "Hello there this is long."
+    completed = [e for e in events if e.type == "completed"]
+    assert completed and completed[0].response is not None
+    assert completed[0].response.text == "Hello there this is long."
 
 
 async def test_stream_error_is_raised() -> None:
