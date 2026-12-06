@@ -295,20 +295,22 @@ def test_model_provider_stream_is_async() -> None:
     Every ``complete_stream`` implementation must be an ``async def`` generator that
     yields ``ModelStreamEvent``; the agent loop consumes it with ``async for``.
     """
-    source = (PACKAGE_ROOT / "model.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
     def _iter_annotation(node: ast.expr | None) -> bool:
         if isinstance(node, ast.Subscript):
             node = node.value
         return isinstance(node, ast.Name) and node.id == "AsyncIterator"
 
     implementations = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "complete_stream":
-            if not _iter_annotation(node.returns):
-                raise AssertionError("a complete_stream stub must return AsyncIterator")
-        elif isinstance(node, ast.AsyncFunctionDef) and node.name == "complete_stream":
-            implementations += 1
+    for path in [PACKAGE_ROOT / "model.py", *PACKAGE_ROOT.rglob("llm/**/*.py")]:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "complete_stream":
+                if not _iter_annotation(node.returns):
+                    raise AssertionError(
+                        f"a complete_stream stub must return AsyncIterator: {path}"
+                    )
+            elif isinstance(node, ast.AsyncFunctionDef) and node.name == "complete_stream":
+                implementations += 1
     assert implementations >= 2  # AnthropicProvider and MockProvider
 
     agent = ast.parse((PACKAGE_ROOT / "agent.py").read_text(encoding="utf-8"))
@@ -395,18 +397,22 @@ def test_canonical_blocks_use_shared_constructors() -> None:
 
 
 def test_llm_package_layering() -> None:
-    """The llm package stays a leaf: it never imports agent loop, UI, or tools layers."""
+    """The llm package stays a leaf: it never imports agent loop, UI, or tools layers.
+
+    Inside the package only intra-llm imports and ``agent_code.context`` are allowed;
+    the agent loop depends on llm, never the reverse.
+    """
     for path in _python_files(PACKAGE_ROOT / "llm"):
-        imports = _resolved_imports(path)
         module = _module_name(path)
-        for imported in imports:
+        for imported in _resolved_imports(path):
             if not imported.startswith("agent_code"):
                 continue
             allowed = {
                 "agent_code",
                 "agent_code.context",
-                "agent_code.llm",
-                "agent_code.llm.types",
-                "agent_code.llm.base",
             }
+            if imported == module or imported.startswith(module + "."):
+                continue  # intra-module import (adapter files live in subpackages)
+            if imported.startswith("agent_code.llm"):
+                continue  # intra-package imports are fine
             assert imported in allowed, f"{module} imports {imported}"
