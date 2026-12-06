@@ -104,10 +104,34 @@ def load_config(
     return merged
 
 
+def _claude_settings_env() -> dict[str, str]:
+    """Read the ``env`` block of ``~/.claude/settings.json``.
+
+    The agent CLI is often launched without those variables exported, but the
+    user's token lives there; it participates in auth resolution below.
+    """
+    try:
+        data = json.loads(
+            (Path.home() / ".claude" / "settings.json").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        )
+        env = data.get("env", {})
+        return env if isinstance(env, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, PermissionError, UnicodeError, OSError):
+        return {}
+
+
 def resolve_api_key(config: ProviderConfig) -> str | None:
-    """Resolve the API key: plaintext -> named env var -> vendor default env var."""
+    """Resolve the API key: plaintext -> named env var -> vendor default env var.
+
+    Environment lookup covers both the process environment and the ``env`` block
+    of ``~/.claude/settings.json`` (settings win only where the process has no
+    value, mirroring shell-export semantics).
+    """
     if config.api_key:
         return config.api_key
+    settings_env = _claude_settings_env()
     env_chain: list[str | None] = [config.api_key_env]
     if config.name == "anthropic":
         env_chain += ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]
@@ -118,8 +142,11 @@ def resolve_api_key(config: ProviderConfig) -> str | None:
     elif config.name == "deepseek":
         env_chain += ["DEEPSEEK_API_KEY"]
     for var in env_chain:
-        if var and os.environ.get(var):
-            return os.environ[var]
+        if not var:
+            continue
+        value = os.environ.get(var) or settings_env.get(var)
+        if value:
+            return str(value)
     return None
 
 

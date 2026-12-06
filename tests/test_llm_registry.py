@@ -99,6 +99,39 @@ class TestAuthResolution:
         cfg = ProviderConfig(name="deepseek", protocol="openai-completions", base_url="")
         assert resolve_api_key(cfg) is None
 
+    def test_claude_settings_env_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """``~/.claude/settings.json``'s env block supplies the key when the shell has none.
+
+        The CLI is often launched without exported variables; the token lives in
+        Claude's settings and must still resolve (regression: startup failed with
+        "anthropic API key not found").
+        """
+        settings_dir = tmp_path / ".claude"
+        settings_dir.mkdir()
+        (settings_dir / "settings.json").write_text(
+            json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-from-settings"}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        cfg = ProviderConfig(
+            name="anthropic", protocol="anthropic-messages", base_url=""
+        )
+        assert resolve_api_key(cfg) == "sk-from-settings"
+
+    def test_process_env_beats_settings_env(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-from-shell")
+        cfg = ProviderConfig(
+            name="anthropic", protocol="anthropic-messages", base_url=""
+        )
+        assert resolve_api_key(cfg) == "sk-from-shell"
+
 
 class TestRegistry:
     def test_mock_builds(self) -> None:
@@ -124,7 +157,10 @@ class TestRegistry:
         provider = create_provider_from_config(cfg)
         assert provider is not None
 
-    def test_anthropic_without_key_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_anthropic_without_key_raises(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))  # no ~/.claude/settings.json fallback
         monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         cfg = ProviderConfig(
