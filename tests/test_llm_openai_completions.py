@@ -8,7 +8,7 @@ Both live in-repo so adding an OpenAI-compatible vendor is fixture+catalog work.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -173,7 +173,10 @@ def _chat_chunks(
     return out
 
 
-async def _collect(provider: OpenAICompletionsProvider, messages: list[dict[str, Any]]) -> list[ModelStreamEvent]:
+async def _collect(
+    provider: OpenAICompletionsProvider,
+    messages: Sequence[Mapping[str, Any]],
+) -> list[ModelStreamEvent]:
     events: list[ModelStreamEvent] = []
     async for event in provider.complete_stream(messages):
         events.append(event)

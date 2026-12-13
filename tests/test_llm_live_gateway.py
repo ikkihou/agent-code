@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 import pytest
@@ -96,7 +97,7 @@ async def test_chat_completions_tool_roundtrip_live(_gateway: object) -> None:
         base_url=f"{MAGPIE_BASE}/v1",
         max_tokens=200,
     )
-    messages: list[dict[str, object]] = [user_message("What's the weather in Tokyo? Use the tool.")]
+    messages: list[Any] = [user_message("What's the weather in Tokyo? Use the tool.")]
     final = None
     for _step in range(2):
         _, final = await _drain(provider.complete_stream(messages, tools=[tool]))

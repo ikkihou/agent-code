@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import StringIO
@@ -329,16 +330,18 @@ class Session:
                     continue
                 if not isinstance(data, dict) or "role" not in data or "content" not in data:
                     continue
-                messages.append({"role": data["role"], "content": data["content"]})
+                record = {k: v for k, v in data.items() if k != "timestamp"}
+                messages.append(record)
             return messages
 
-    def append_messages(self, messages: list[dict[str, Any]]) -> None:
+    def append_messages(self, messages: Sequence[Mapping[str, Any]]) -> None:
         """Append messages with a UTC timestamp to the session JSONL file."""
         with self._lock:
             now = datetime.now(timezone.utc).isoformat()
             with self.file_path.open("a", encoding="utf-8") as f:
                 for msg in messages:
                     record = {
+                        **msg,
                         "role": msg["role"],
                         "content": msg["content"],
                         "timestamp": now,

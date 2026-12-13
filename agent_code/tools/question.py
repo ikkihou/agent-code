@@ -28,6 +28,8 @@ def tools() -> list[Tool]:
                 "or need user preference before proceeding."
             ),
             run=_ask_user_question,
+            requires_ask=True,
+            always_ask=True,
             parameters={
                 "type": "object",
                 "properties": {

@@ -284,17 +284,27 @@ class AgentApp(App[None]):
 
     def _refresh_live(self) -> None:
         """Re-render the LivePanel widget."""
+        if not self.is_running:
+            return
         queued, steering = self._state.pending_prompts_snapshot()
         self._live.queued_prompts = queued
         self._live.steering_prompts = steering
-        live_panel = self.query_one(LivePanel)
+        try:
+            live_panel = self.query_one(LivePanel)
+        except Exception:
+            return
         width = live_panel.content_size.width or max(self.size.width - 4, 1)
         live_panel.update(render_live(self._live, max(width, 1), time.monotonic()))
 
     def _sync_status(self) -> None:
         """Sync the PromptInput border class and StatusBar with ``RuntimeState``."""
-        self.query_one(PromptInput).set_permission_mode(self._state.permission_mode)
-        self.query_one(StatusBar).refresh_status()
+        if not self.is_running:
+            return
+        try:
+            self.query_one(PromptInput).set_permission_mode(self._state.permission_mode)
+            self.query_one(StatusBar).refresh_status()
+        except Exception:
+            return
 
     # ---- Interactive approval & choice prompts ------------------------------
 

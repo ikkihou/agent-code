@@ -63,6 +63,7 @@ def tools() -> list[Tool]:
                 "technical references to external systems."
             ),
             run=_memory_write,
+            low_risk_write=True,
             parameters={
                 "type": "object",
                 "properties": {

@@ -114,9 +114,10 @@ def test_partition_tool_calls_unknown_tool_serial() -> None:
 async def test_execute_one_tool_call_allow_success(tmp_path) -> None:
     reg = _registry(_tool("echo", output="ok"))
     block, events = await _run(_call("echo"), ToolContext(cwd=tmp_path), RuntimeState(), reg)
+    assert block["role"] == "tool_result"
     assert block["is_error"] is False
     assert block["content"] == "ok"
-    assert block["tool_use_id"] == "call-echo"
+    assert block["tool_call_id"] == "call-echo"
     # The tool layer must emit the ToolCallStarted display event (the basis for the
     # frontend's tool_call line)
     assert any(isinstance(e, ToolCallStarted) and e.name == "echo" for e in events)
@@ -432,10 +433,11 @@ async def test_execute_one_tool_call_reports_a_tool_crash_as_an_error_result(tmp
     block, events = await _run(
         _call("cron_create", every_seconds="soon"), ToolContext(cwd=tmp_path), RuntimeState(), reg
     )
+    assert block["role"] == "tool_result"
     assert block["is_error"] is True
     assert "tool raised ValueError" in block["content"]
     assert "int() argument must be a string" in block["content"]
-    assert block["tool_use_id"] == "call-cron_create"
+    assert block["tool_call_id"] == "call-cron_create"
     assert any(isinstance(e, ToolCallCompleted) and e.is_error for e in events)
 
 

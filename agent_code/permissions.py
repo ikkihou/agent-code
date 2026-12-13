@@ -1,4 +1,4 @@
-"""Three-tier tool permission policy (allow / ask / deny) across permission modes."""
+"""Three-tier tool permission policy (allow / ask / deny) driven by tool metadata."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ class PermissionRequest:
     args: dict[str, Any]
     mode: str
     cwd: Path
+    tool: Any = None
 
 
 @dataclass
@@ -83,6 +84,12 @@ _ASK_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+_ALWAYS_ASK_TOOLS: frozenset[str] = frozenset(
+    {
+        "ask_user_question",
+    }
+)
+
 
 def _find_dangerous_command_reason(command: str) -> str | None:
     """Return a human-readable reason if ``command`` matches a dangerous shell pattern."""
@@ -99,38 +106,70 @@ def _bash_is_read_only(args: dict[str, Any]) -> bool:
     return is_read_only_command(str(args.get("command", "")))
 
 
-def decide_permission(request: PermissionRequest) -> PermissionDecision:
-    """Evaluate a tool call against the active permission mode (default/plan/fullAccess)."""
+def check_bash_permission(args: dict[str, Any], _cwd: Path) -> PermissionDecision | None:
+    """Dynamic permission checker for shell commands: deny dangerous patterns, allow read-only commands."""
+    danger_reason = _find_dangerous_command_reason(str(args.get("command", "")))
+    if danger_reason:
+        return PermissionDecision("deny", f"Dangerous command blocked: {danger_reason}")
+    if _bash_is_read_only(args):
+        return PermissionDecision("allow")
+    return None
+
+
+def decide_permission(request: PermissionRequest, tool: Any = None) -> PermissionDecision:
+    """Evaluate a tool call against the active permission mode using tool metadata."""
     tool_name = request.tool_name
     mode = request.mode
+    effective_tool = tool if tool is not None else request.tool
 
-    if mode == "fullAccess":
-        if tool_name == "ask_user_question":
-            return PermissionDecision("ask")
-        return PermissionDecision("allow")
+    is_read_only = (
+        bool(getattr(effective_tool, "is_read_only", False)) or tool_name in _READONLY_TOOLS
+    )
+    plan_allowed = (
+        bool(getattr(effective_tool, "plan_allowed", False)) or tool_name in _PLAN_ALLOWED_WRITES
+    )
+    low_risk_write = (
+        bool(getattr(effective_tool, "low_risk_write", False)) or tool_name in _LOW_RISK_WRITES
+    )
+    requires_ask = (
+        bool(getattr(effective_tool, "requires_ask", False)) or tool_name in _ASK_TOOLS
+    )
+    always_ask = (
+        bool(getattr(effective_tool, "always_ask", False)) or tool_name in _ALWAYS_ASK_TOOLS
+    )
+    checker = getattr(effective_tool, "permission_checker", None)
+    if checker is None and tool_name == "bash":
+        checker = check_bash_permission
 
-    if tool_name in _ASK_TOOLS:
+    if always_ask:
         return PermissionDecision("ask")
 
-    if tool_name == "bash":
-        danger_reason = _find_dangerous_command_reason(str(request.args.get("command", "")))
-        if danger_reason:
-            return PermissionDecision("deny", f"Dangerous command blocked: {danger_reason}")
+    if mode == "fullAccess":
+        return PermissionDecision("allow")
 
-    read_only_bash = tool_name == "bash" and _bash_is_read_only(request.args)
+    if requires_ask:
+        return PermissionDecision("ask")
+
+    dynamic_allow = False
+    if callable(checker):
+        checked = checker(request.args, request.cwd)
+        if isinstance(checked, PermissionDecision):
+            if checked.behavior == "deny":
+                return checked
+            if checked.behavior == "allow":
+                dynamic_allow = True
+
+    effective_read_only = is_read_only or dynamic_allow
 
     if mode == "plan":
-        if tool_name in _READONLY_TOOLS or tool_name in _PLAN_ALLOWED_WRITES or read_only_bash:
+        if effective_read_only or plan_allowed:
             return PermissionDecision("allow")
         return PermissionDecision(
             "deny",
             f"plan mode: {tool_name} is not allowed. Only read-only tools can run in plan mode.",
         )
 
-    if tool_name in _READONLY_TOOLS or read_only_bash:
-        return PermissionDecision("allow")
-
-    if tool_name in _LOW_RISK_WRITES:
+    if effective_read_only or low_risk_write:
         return PermissionDecision("allow")
 
     return PermissionDecision("ask")

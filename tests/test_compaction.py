@@ -38,8 +38,10 @@ def _assistant_tool(tool_id: str, name: str = "read_file") -> dict[str, Any]:
 
 def _tool_result(tool_id: str) -> dict[str, Any]:
     return {
-        "role": "user",
-        "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": "ok"}],
+        "role": "tool_result",
+        "tool_call_id": tool_id,
+        "content": "ok",
+        "is_error": False,
     }
 
 
@@ -47,6 +49,11 @@ def _assert_no_orphans(messages: list[dict[str, Any]]) -> None:
     """Every tool_result answers a tool_use before it; no tool_use is left pending."""
     pending: set[str] = set()
     for message in messages:
+        if message.get("role") == "tool_result":
+            tool_id = str(message.get("tool_call_id"))
+            assert tool_id in pending, f"orphaned tool_result: {tool_id}"
+            pending.discard(tool_id)
+            continue
         content = message.get("content")
         if not isinstance(content, list):
             continue

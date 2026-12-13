@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -26,7 +26,7 @@ from ..base import (
     ModelStreamEvent,
 )
 from ..transform import ProtocolConstraints
-from ..types import ToolCall, content_blocks
+from ..types import ToolCall, content_blocks, text_from_message, tool_result_text
 from ..validation import parse_tool_arguments
 from ._retry import send_with_retry
 from ._sse import iter_sse_events, openai_done
@@ -67,7 +67,7 @@ class OpenAIResponsesProvider:
 
     def _build_request(
         self,
-        messages: list[dict[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
         tools: list[Any] | None,
         system: str | None,
     ) -> dict[str, Any]:
@@ -78,6 +78,24 @@ class OpenAIResponsesProvider:
 
         for message in messages:
             role = message.get("role")
+            if role == "system":
+                items.append({"role": "system", "content": text_from_message(message)})
+                continue
+            if role in ("tool_result", "toolResult"):
+                call_id = str(
+                    message.get("tool_call_id")
+                    or message.get("tool_use_id")
+                    or message.get("toolCallId")
+                    or ""
+                )
+                items.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": call_id,
+                        "output": tool_result_text(message),
+                    }
+                )
+                continue
             content = message.get("content")
             if isinstance(content, str):
                 item_type = "message"
@@ -213,7 +231,7 @@ class OpenAIResponsesProvider:
 
     async def complete_stream(
         self,
-        messages: list[dict[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
         *,

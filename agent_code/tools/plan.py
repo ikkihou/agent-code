@@ -36,6 +36,8 @@ def tools() -> list[Tool]:
                 "When the plan is ready, call exit_plan_mode(plan_summary). Do not ask for approval in final text."
             ),
             run=enter_plan_mode,
+            plan_allowed=True,
+            low_risk_write=True,
             parameters={"type": "object", "properties": {}, "required": []},
         ),
         Tool(
@@ -45,6 +47,9 @@ def tools() -> list[Tool]:
                 "Write tools unlock only after the user approves."
             ),
             run=exit_plan_mode,
+            plan_allowed=True,
+            low_risk_write=True,
+            plan_boundary=True,
             parameters={
                 "type": "object",
                 "properties": {

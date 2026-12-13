@@ -270,6 +270,7 @@ def tools() -> list[Tool]:
             name="web_fetch",
             description="Fetch a URL and return its content as markdown (or raw text).",
             run=web_fetch,
+            requires_ask=True,
             parameters={
                 "type": "object",
                 "properties": {
@@ -282,6 +283,7 @@ def tools() -> list[Tool]:
             name="web_search",
             description="Search the web (DuckDuckGo) and return top results.",
             run=web_search,
+            requires_ask=True,
             parameters={
                 "type": "object",
                 "properties": {

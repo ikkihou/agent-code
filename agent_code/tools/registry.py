@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..tool_execution import apply_default_policy
 from . import cron, edit, memory, plan, question, read, search, shell, todo, web
 from .core import ToolRegistry
 
@@ -21,5 +22,5 @@ def default_tools() -> ToolRegistry:
         *web.tools(),
         *cron.tools(),
     ):
-        registry.register(tool)
+        registry.register(apply_default_policy(tool))
     return registry

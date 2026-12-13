@@ -83,5 +83,7 @@ def tools() -> list[Tool]:
                 "required": ["todos"],
             },
             is_read_only=False,
+            plan_allowed=True,
+            low_risk_write=True,
         ),
     ]

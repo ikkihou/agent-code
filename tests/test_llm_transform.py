@@ -9,11 +9,14 @@ from agent_code.llm.transform import (
 )
 from agent_code.llm.types import (
     assistant_message,
+    convert_to_llm,
+    custom_message,
     make_text_block,
     make_thinking_block,
     make_tool_result_block,
-    make_tool_use_block,
     set_provenance,
+    system_message,
+    tool_result_message,
     user_message,
 )
 
@@ -72,25 +75,25 @@ class TestIdNormalization:
             "name": "bash",
             "input": {"command": "ls"},
         }
-        result = make_tool_result_block("call abc$123", "out")
+        result = tool_result_message("call abc$123", "out", tool_name="bash")
         messages = [
             user_message("run"),
             assistant_message([tool_use]),
-            user_message([result]),
+            result,
         ]
         out = transform_messages(messages, NEVER)
         use_id = out[1]["content"][0]["id"]
-        result_id = out[2]["content"][0]["tool_use_id"]
+        result_id = out[2]["tool_call_id"]
         assert use_id == result_id
         assert "$" not in use_id and " " not in use_id
 
     def test_compliant_ids_untouched(self) -> None:
         tool_use = {"type": "tool_use", "id": "toolu_01", "name": "t", "input": {}}
-        result = make_tool_result_block("toolu_01", "ok")
-        messages = [assistant_message([tool_use]), user_message([result])]
+        result = tool_result_message("toolu_01", "ok", tool_name="t")
+        messages = [assistant_message([tool_use]), result]
         out = transform_messages(messages, NEVER)
         assert out[0]["content"][0]["id"] == "toolu_01"
-        assert out[1]["content"][0]["tool_use_id"] == "toolu_01"
+        assert out[1]["tool_call_id"] == "toolu_01"
 
 
 class TestOrphanCompensation:
@@ -99,22 +102,43 @@ class TestOrphanCompensation:
         messages = [user_message("go"), assistant_message([tool_use])]
         assert orphan_tool_use_ids(messages) == {"orphan1"}
         out = transform_messages(messages, NEVER)
-        result_msgs = [m for m in out if m.get("role") == "user" and isinstance(m["content"], list)]
         results = [
-            b
-            for m in result_msgs
-            for b in m["content"]
-            if b.get("type") == "tool_result" and b["tool_use_id"] == "orphan1"
+            m
+            for m in out
+            if m.get("role") == "tool_result" and m.get("tool_call_id") == "orphan1"
         ]
         assert len(results) == 1
         assert results[0]["is_error"] is True
 
     def test_answered_tool_use_untouched(self) -> None:
         tool_use = {"type": "tool_use", "id": "t1", "name": "bash", "input": {}}
-        result = make_tool_result_block("t1", "ok")
-        messages = [assistant_message([tool_use]), user_message([result])]
+        result = tool_result_message("t1", "ok", tool_name="bash")
+        messages = [assistant_message([tool_use]), result]
         out = transform_messages(messages, NEVER)
         assert orphan_tool_use_ids(out) == set()
+
+
+class TestConvertToLlm:
+    def test_convert_to_llm_handles_all_message_variants(self) -> None:
+        messages = [
+            system_message("sys"),
+            user_message("hello"),
+            assistant_message([make_text_block("hi")]),
+            tool_result_message("call-1", "done", tool_name="echo"),
+            custom_message("reminder", "injected note", display=False),
+            custom_message("secret", "hidden note", display=False, exclude_from_context=True),
+            {"role": "notification", "text": "ui-only"},
+        ]
+        converted = convert_to_llm(messages)
+        assert [m["role"] for m in converted] == [
+            "system",
+            "user",
+            "assistant",
+            "tool_result",
+            "user",
+        ]
+        assert converted[3]["tool_call_id"] == "call-1"
+        assert converted[4]["content"] == "injected note"
 
 
 class TestRoleMerging:

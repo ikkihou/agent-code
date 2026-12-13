@@ -79,6 +79,7 @@ def tools() -> list[Tool]:
                 "every N seconds. Use for periodic checks like PR status polling."
             ),
             run=cron_create,
+            low_risk_write=True,
             parameters={
                 "type": "object",
                 "properties": {
@@ -109,6 +110,7 @@ def tools() -> list[Tool]:
             name="cron_cancel",
             description="Cancel a cron job by its ID.",
             run=cron_cancel,
+            low_risk_write=True,
             parameters={
                 "type": "object",
                 "properties": {

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -16,9 +16,15 @@ _ABORT_POLL_S = 0.05
 class ToolResult:
     """Observation returned from executing a tool call."""
 
-    tool_call_id: str
-    content: str
+    tool_call_id: str = ""
+    content: str = ""
     is_error: bool = False
+    details: Any = None
+    structured_content: Any = None
+    usage: TokenUsage | None = None
+    duration_ms: int | float | None = None
+    terminate: bool = False
+    outcome: str = ""
 
 
 @dataclass

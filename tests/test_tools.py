@@ -205,3 +205,174 @@ async def test_read_file_ranged_read_refuses_files_over_upper_bound(tmp_path, mo
 
     out = await read_file({"path": "big.txt", "offset": 1, "limit": 2}, ctx)
     assert out.startswith("error: file too large for a ranged read")
+
+
+# ---- generalized tool pipeline (run_tool_call, hooks, metadata) --------------
+
+
+async def test_run_tool_call_validates_before_hooks_and_records_duration_and_updates() -> None:
+    import asyncio
+    from typing import Any
+
+    from agent_code.context import TokenUsage
+    from agent_code.core.tools import (
+        AfterToolCallContext,
+        AfterToolCallResult,
+        BeforeToolCallContext,
+        BeforeToolCallResult,
+        Tool,
+        ToolContext,
+        run_tool_call,
+    )
+    from agent_code.llm import ToolCall, ToolResult
+
+    hook_calls: list[str] = []
+    updates: list[str] = []
+    tool_usage = TokenUsage(input_tokens=3, output_tokens=7)
+
+    async def _run_echo(args: dict[str, Any], _ctx: ToolContext, on_update: Any = None) -> ToolResult:
+        if on_update is not None:
+            on_update("partial-step")
+        await asyncio.sleep(0.01)
+        return ToolResult(
+            content=f"echo:{args['value']}",
+            details={"value": args["value"]},
+            structured_content={"value": args["value"]},
+            usage=tool_usage,
+        )
+
+    echo_tool = Tool(
+        name="echo",
+        description="Echo value",
+        run=_run_echo,
+        is_read_only=True,
+        parameters={
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        },
+        output_schema={
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        },
+    )
+    assert echo_tool.execution_mode == "parallel"
+
+    async def _before(ctx: BeforeToolCallContext, _sig: Any = None) -> BeforeToolCallResult | None:
+        hook_calls.append(f"before:{ctx.tool_call.id}")
+        if ctx.args.get("value") == "blocked":
+            return BeforeToolCallResult(block=True, reason="blocked by policy", terminate=True)
+        return None
+
+    async def _after(ctx: AfterToolCallContext, _sig: Any = None) -> AfterToolCallResult | None:
+        hook_calls.append(f"after:{ctx.tool_call.id}")
+        return None
+
+    def _on_update(partial: ToolResult | str) -> None:
+        updates.append(partial.content if isinstance(partial, ToolResult) else str(partial))
+
+    # 1. Valid call runs before -> execute -> after, records duration_ms, details, usage, structured_content
+    ok_outcome = await run_tool_call(
+        ToolCall(id="c1", name="echo", arguments={"value": "hello"}),
+        tools=[echo_tool],
+        before_tool_call=_before,
+        after_tool_call=_after,
+        on_update=_on_update,
+    )
+    assert not ok_outcome.is_error
+    assert ok_outcome.result.content == "echo:hello"
+    assert ok_outcome.result.details == {"value": "hello"}
+    assert ok_outcome.result.structured_content == {"value": "hello"}
+    assert ok_outcome.result.usage == tool_usage
+    assert ok_outcome.duration_ms is not None and ok_outcome.duration_ms >= 5.0
+    assert updates == ["partial-step"]
+
+    # 2. Schema validation failure happens BEFORE before_tool_call hook
+    bad_outcome = await run_tool_call(
+        ToolCall(id="c2", name="echo", arguments={"value": 123}),
+        tools=[echo_tool],
+        before_tool_call=_before,
+        after_tool_call=_after,
+    )
+    assert bad_outcome.is_error
+    assert bad_outcome.duration_ms is None
+
+    # 3. Unknown tool failure happens BEFORE before_tool_call hook
+    missing_outcome = await run_tool_call(
+        ToolCall(id="c3", name="missing", arguments={}),
+        tools=[echo_tool],
+        before_tool_call=_before,
+        after_tool_call=_after,
+    )
+    assert missing_outcome.is_error
+    assert "unknown tool" in missing_outcome.result.content
+
+    # 4. Blocked call in before_tool_call skips execution and after_tool_call
+    blocked_outcome = await run_tool_call(
+        ToolCall(id="c4", name="echo", arguments={"value": "blocked"}),
+        tools=[echo_tool],
+        before_tool_call=_before,
+        after_tool_call=_after,
+    )
+    assert blocked_outcome.is_error
+    assert blocked_outcome.result.content == "blocked by policy"
+    assert blocked_outcome.result.terminate is True
+    assert blocked_outcome.duration_ms is None
+
+    # c2 (invalid args) and c3 (unknown tool) never reached hooks; c4 skipped after_tool_call
+    assert hook_calls == ["before:c1", "after:c1", "before:c4"]
+
+
+async def test_run_tool_call_prepare_arguments_and_after_tool_call_overrides() -> None:
+    from typing import Any
+
+    from agent_code.core.tools import AfterToolCallResult, Tool, run_tool_call
+    from agent_code.llm import ToolCall, ToolResult
+
+    async def _run_tool(args: dict[str, Any], _ctx: Any) -> ToolResult:
+        return ToolResult(
+            content=f"v={args['value']}",
+            details={"orig": True},
+            structured_content={"value": args["value"]},
+        )
+
+    tool = Tool(
+        name="norm",
+        description="Normalize args",
+        run=_run_tool,
+        prepare_arguments=lambda raw: {"value": str(raw.get("raw_val", ""))},
+        parameters={
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        },
+        output_schema={
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        },
+    )
+
+    # Replacing content without structured_content drops structured_content
+    outcome_dropped = await run_tool_call(
+        ToolCall(id="1", name="norm", arguments={"raw_val": 42}),
+        tools=[tool],
+        after_tool_call=lambda _ctx, _sig=None: AfterToolCallResult(content="redacted"),
+    )
+    assert outcome_dropped.result.content == "redacted"
+    assert outcome_dropped.result.structured_content is None
+    assert outcome_dropped.result.details == {"orig": True}
+
+    # Replacing both content and structured_content keeps the new structured_content
+    outcome_both = await run_tool_call(
+        ToolCall(id="2", name="norm", arguments={"raw_val": 42}),
+        tools=[tool],
+        after_tool_call=lambda _ctx, _sig=None: AfterToolCallResult(
+            content="redacted",
+            structured_content={"value": "redacted"},
+            terminate=True,
+        ),
+    )
+    assert outcome_both.result.structured_content == {"value": "redacted"}
+    assert outcome_both.result.terminate is True

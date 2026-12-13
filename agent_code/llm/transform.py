@@ -9,16 +9,16 @@ history can be cleaned into whatever the next provider accepts.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from .types import (
-    content_blocks,
-    make_tool_result_block,
     message_provenance,
     rename_tool_result_ids,
     rename_tool_use_ids,
     tool_result_ids,
+    tool_result_message,
     tool_use_blocks,
     tool_use_ids,
 )
@@ -51,7 +51,7 @@ _ANTHROPIC_CONSTRAINTS = ProtocolConstraints(
 
 
 def transform_messages(
-    messages: list[dict[str, Any]],
+    messages: Sequence[Mapping[str, Any]],
     constraints: ProtocolConstraints,
 ) -> list[dict[str, Any]]:
     """Clean canonical history into a form the target protocol accepts.
@@ -75,7 +75,7 @@ def transform_messages(
     return cleaned
 
 
-def _copy_message(message: dict[str, Any]) -> dict[str, Any]:
+def _copy_message(message: Mapping[str, Any]) -> dict[str, Any]:
     """Deep-enough copy: blocks are copied, provenance fields shared."""
     copied = dict(message)
     content = copied.get("content")
@@ -126,16 +126,12 @@ def _normalize_tool_call_ids(
     for message in messages:
         for block in tool_use_blocks(message):
             old = str(block.get("id", ""))
-            if not old or pattern.fullmatch(old) and len(old) <= constraints.max_tool_call_id_length:
+            if not old or (
+                pattern.fullmatch(old) and len(old) <= constraints.max_tool_call_id_length
+            ):
                 continue
             mapping.setdefault(old, _make_compliant_id(old, constraints, mapping))
-        for block in [
-            b
-            for m in messages
-            for b in content_blocks(m)
-            if isinstance(b, dict) and b.get("type") == "tool_result"
-        ]:
-            old = str(block.get("tool_use_id", ""))
+        for old in tool_result_ids(message):
             if old in mapping:
                 continue
             if not pattern.fullmatch(old) or len(old) > constraints.max_tool_call_id_length:
@@ -164,7 +160,7 @@ def _make_compliant_id(
 
 
 def _compensate_orphan_tool_uses(messages: list[dict[str, Any]]) -> None:
-    """Append synthetic error tool_results for tool_use blocks left unanswered.
+    """Insert synthetic error ToolResultMessages for tool_use blocks left unanswered.
 
     Compaction never cuts a pair, but manual history edits and cross-provider
     session switches both produce orphans; every protocol rejects them.
@@ -173,24 +169,32 @@ def _compensate_orphan_tool_uses(messages: list[dict[str, Any]]) -> None:
     for message in messages:
         answered |= tool_result_ids(message)
 
-    for index, message in enumerate(messages):
+    index = 0
+    while index < len(messages):
+        message = messages[index]
         orphans = [b for b in tool_use_blocks(message) if str(b.get("id", "")) not in answered]
         if not orphans:
+            index += 1
             continue
         synthetic = [
-            make_tool_result_block(
+            tool_result_message(
                 str(block["id"]),
                 "[system] No result was provided for this tool call (history was "
                 "truncated or edited). Treat the action as not performed.",
+                tool_name=str(block.get("name", "")),
                 is_error=True,
             )
             for block in orphans
         ]
         insertion = index + 1
-        while insertion < len(messages) and messages[insertion].get("role") == "user":
+        while insertion < len(messages) and messages[insertion].get("role") in (
+            "tool_result",
+            "toolResult",
+        ):
             insertion += 1
-        messages[insertion:insertion] = [{"role": "user", "content": synthetic}]
+        messages[insertion:insertion] = [dict(msg) for msg in synthetic]
         answered |= {str(b["id"]) for b in orphans}
+        index = insertion + len(synthetic)
 
 
 def _merge_consecutive_user_messages(messages: list[dict[str, Any]]) -> None:
@@ -210,7 +214,7 @@ def _merge_consecutive_user_messages(messages: list[dict[str, Any]]) -> None:
     messages[:] = merged
 
 
-def orphan_tool_use_ids(messages: list[dict[str, Any]]) -> set[str]:
+def orphan_tool_use_ids(messages: Sequence[Mapping[str, Any]]) -> set[str]:
     """Return tool_use ids with no matching tool_result (diagnostic helper)."""
     answered: set[str] = set()
     for message in messages:

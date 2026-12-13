@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -27,7 +27,7 @@ from ..base import (
     ModelStreamEvent,
 )
 from ..transform import ProtocolConstraints
-from ..types import ToolCall
+from ..types import ToolCall, make_tool_result_block, text_from_message, tool_result_text
 from ..validation import coerce_tool_arguments, parse_tool_arguments
 
 _REQUEST_CONNECT_TIMEOUT_S = 10.0
@@ -201,20 +201,62 @@ class AnthropicProvider:
 
     def _build_request_kwargs(
         self,
-        messages: list[dict[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
     ) -> dict[str, Any]:
         """Assemble keyword arguments for ``client.messages.stream``."""
+        system_parts: list[str] = [system] if system else []
+        wire_messages: list[dict[str, Any]] = []
+        for message in messages:
+            role = message.get("role")
+            if role == "system":
+                sys_text = text_from_message(message)
+                if sys_text:
+                    system_parts.append(sys_text)
+                continue
+            if role in ("tool_result", "toolResult"):
+                call_id = str(
+                    message.get("tool_call_id")
+                    or message.get("tool_use_id")
+                    or message.get("toolCallId")
+                    or ""
+                )
+                block = make_tool_result_block(
+                    call_id,
+                    tool_result_text(message),
+                    is_error=bool(message.get("is_error", False)),
+                )
+                if (
+                    wire_messages
+                    and wire_messages[-1].get("role") == "user"
+                    and isinstance(wire_messages[-1].get("content"), list)
+                    and all(
+                        isinstance(b, dict) and b.get("type") == "tool_result"
+                        for b in wire_messages[-1]["content"]
+                    )
+                ):
+                    wire_messages[-1]["content"].append(block)
+                else:
+                    wire_messages.append({"role": "user", "content": [block]})
+                continue
+            wire_messages.append(
+                {
+                    "role": role,
+                    "content": message.get("content", ""),
+                }
+            )
+
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
-            "messages": messages,
+            "messages": wire_messages,
         }
         if tools:
             kwargs["tools"] = _to_anthropic_tools(tools)
-        if system:
-            kwargs["system"] = system
+        combined_system = "\n\n".join(part for part in system_parts if part)
+        if combined_system:
+            kwargs["system"] = combined_system
         if self.thinking_budget is not None:
             budget = min(self.thinking_budget, self.max_tokens - 1)
             if budget > 0:
@@ -223,7 +265,7 @@ class AnthropicProvider:
 
     async def complete(
         self,
-        messages: list[dict[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
     ) -> ModelResponse:
@@ -235,7 +277,7 @@ class AnthropicProvider:
 
     async def complete_stream(
         self,
-        messages: list[dict[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
         *,

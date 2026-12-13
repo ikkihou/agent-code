@@ -552,13 +552,13 @@ async def test_run_agent_injects_promoted_steer_prompt_after_tool_batch(tmp_path
     echo_event = next(e for e in sink.events if isinstance(e, PromptEcho))
     assert echo_event.text == "switch to plan B"
 
-    # The 2nd model request sees tool_result followed by the steered text block in one user message.
+    # The 2nd model request sees a standalone ToolResultMessage followed by the steered user message.
+    tool_result_msg = provider.seen_messages[1][-2]
+    assert tool_result_msg["role"] == "tool_result"
+    assert tool_result_msg["tool_call_id"] == "call-1"
+    assert tool_result_msg["content"] == "ping"
     second_call_user_msg = provider.seen_messages[1][-1]
-    assert second_call_user_msg["role"] == "user"
-    blocks = second_call_user_msg["content"]
-    assert isinstance(blocks, list)
-    assert blocks[0]["type"] == "tool_result"
-    assert blocks[1] == {"type": "text", "text": "switch to plan B full text"}
+    assert second_call_user_msg == {"role": "user", "content": "switch to plan B full text"}
 
     # Fallback session replay (without .transcript.jsonl) also synthesizes the steered user prompt.
     replayed_texts = [item.text for item in session.replay_items() if isinstance(item, OutputChunk)]
@@ -688,12 +688,11 @@ async def test_run_agent_continues_after_a_tool_crashes(tmp_path: Path) -> None:
     assert result.final == "recovered"
     assert provider.calls == 2
     assert ran == ["boom"]
-    # The model saw the crash as a normal tool result and could answer.
-    last_user = provider.seen_messages[1][-1]
-    blocks = last_user["content"]
-    assert blocks[0]["type"] == "tool_result"
-    assert blocks[0]["is_error"] is True
-    assert "tool raised ValueError" in blocks[0]["content"]
+    # The model saw the crash as a normal ToolResultMessage and could answer.
+    last_tool_result = provider.seen_messages[1][-1]
+    assert last_tool_result["role"] == "tool_result"
+    assert last_tool_result["is_error"] is True
+    assert "tool raised ValueError" in last_tool_result["content"]
     # Every tool_use is still answered in the persisted history.
     assert not orphan_tool_use_ids(session.history)
 
@@ -749,11 +748,11 @@ async def test_run_agent_keeps_sibling_results_when_one_parallel_tool_crashes(
     )
 
     assert result.final == "done"
-    blocks = provider.seen_messages[1][-1]["content"]
-    assert [b["tool_use_id"] for b in blocks] == ["c1", "c2", "c3"]
-    assert [b["is_error"] for b in blocks] == [False, True, False]
-    assert blocks[0]["content"] == "ok:one"
-    assert blocks[2]["content"] == "ok:three"
+    tool_results = [m for m in provider.seen_messages[1] if m["role"] == "tool_result"]
+    assert [m["tool_call_id"] for m in tool_results] == ["c1", "c2", "c3"]
+    assert [m["is_error"] for m in tool_results] == [False, True, False]
+    assert tool_results[0]["content"] == "ok:one"
+    assert tool_results[2]["content"] == "ok:three"
 
 
 async def test_run_agent_refuses_tool_calls_from_a_truncated_response(tmp_path: Path) -> None:
@@ -816,12 +815,189 @@ async def test_run_agent_refuses_tool_calls_from_a_truncated_response(tmp_path: 
     assert ran == []
     assert result.final == "re-issued"
     assert provider.calls == 2
-    blocks = provider.seen_messages[1][-1]["content"]
-    assert [b["tool_use_id"] for b in blocks] == ["c1", "c2"]
-    for block in blocks:
-        assert block["is_error"] is True
-        assert "output token limit" in block["content"]
+    tool_results = [m for m in provider.seen_messages[1] if m["role"] == "tool_result"]
+    assert [m["tool_call_id"] for m in tool_results] == ["c1", "c2"]
+    for msg in tool_results:
+        assert msg["is_error"] is True
+        assert "output token limit" in msg["content"]
     assert any("refusing 2 possibly truncated tool call(s)" in line for line in result.trace)
     assert not orphan_tool_use_ids(result.messages)
     completed = [e for e in sink.events if isinstance(e, ToolCallCompleted)]
     assert [e.outcome for e in completed] == ["skipped", "skipped"]
+
+
+# ---- agent_code.core: loop, events, hooks, and queues ------------------------
+
+
+def test_pending_message_queue_and_agent_queues_modes() -> None:
+    from agent_code.core.queues import AgentQueues, PendingMessageQueue
+    from agent_code.llm.types import user_message
+
+    q_one = PendingMessageQueue[dict[str, Any]](mode="one-at-a-time")
+    q_one.enqueue(user_message("m1"))
+    q_one.enqueue(user_message("m2"))
+    assert q_one.peek() == [{"role": "user", "content": "m1"}]
+    assert q_one.drain() == [{"role": "user", "content": "m1"}]
+    assert q_one.drain() == [{"role": "user", "content": "m2"}]
+    assert not q_one.has_items()
+
+    q_all = PendingMessageQueue[dict[str, Any]](mode="all")
+    q_all.enqueue(user_message("a"))
+    q_all.enqueue(user_message("b"))
+    assert len(q_all.drain()) == 2
+    assert not q_all.has_items()
+
+    queues = AgentQueues(steering_mode="one-at-a-time", follow_up_mode="all")
+    queues.follow_up_message(user_message("follow-1"))
+    queues.follow_up_message(user_message("follow-2"))
+    assert len(queues.peek_queued_messages()) == 2
+    queues.steer(user_message("steer-1"))
+    # Steering takes precedence over follow-up in peek_queued_messages
+    assert queues.peek_queued_messages() == [{"role": "user", "content": "steer-1"}]
+    assert queues.drain_steering() == [{"role": "user", "content": "steer-1"}]
+    assert len(queues.drain_follow_up()) == 2
+    assert not queues.has_queued_messages()
+
+
+async def test_core_loop_emits_lifecycle_events_and_applies_hooks() -> None:
+    from agent_code.core import (
+        AgentContext,
+        AgentEvent,
+        AgentLoopConfig,
+        AgentRequestUpdate,
+        AgentTurnDecision,
+        run_agent_loop,
+    )
+    from agent_code.core.queues import AgentQueues
+    from agent_code.llm import ToolResult
+    from agent_code.llm.types import custom_message, user_message
+
+    queues = AgentQueues()
+    events: list[AgentEvent] = []
+    seen_models: list[str] = []
+    seen_requests: list[list[dict[str, Any]]] = []
+
+    async def _tool_fn(args: dict[str, Any], _ctx: Any, on_update: Any = None) -> ToolResult:
+        if on_update is not None:
+            on_update("in-progress")
+        queues.follow_up_message(user_message("follow-up question"))
+        return ToolResult(content=f"out:{args['x']}", details={"x": args["x"]})
+
+    tool = Tool(
+        name="work",
+        description="Work tool",
+        run=_tool_fn,
+        parameters={
+            "type": "object",
+            "properties": {"x": {"type": "string"}},
+            "required": ["x"],
+        },
+    )
+
+    call_idx = 0
+
+    async def _stream_fn(
+        messages: list[dict[str, Any]],
+        _tools: list[Tool],
+        _sys: str | None,
+        _sig: Any,
+    ):
+        nonlocal call_idx
+        call_idx += 1
+        seen_requests.append(list(messages))
+        if call_idx == 1:
+            yield ModelStreamEvent(
+                type="completed",
+                response=ModelResponse(
+                    tool_calls=[ToolCall(id="t1", name="work", arguments={"x": "v1"})],
+                    assistant_content=[
+                        {"type": "tool_use", "id": "t1", "name": "work", "input": {"x": "v1"}}
+                    ],
+                ),
+            )
+        elif call_idx == 2:
+            yield ModelStreamEvent(type="text_delta", text="first ")
+            yield ModelStreamEvent(type="text_delta", text="done")
+            yield ModelStreamEvent(type="completed", response=ModelResponse(text="first done"))
+        else:
+            yield ModelStreamEvent(type="completed", response=ModelResponse(text="follow-up done"))
+
+    context = AgentContext(
+        messages=[
+            custom_message("note", "included custom note", display=False),
+            custom_message("excluded", "hidden note", display=False, exclude_from_context=True),
+        ],
+        tools=[tool],
+    )
+    config = AgentLoopConfig(
+        model="initial-model",
+        provider="mock",
+        prepare_request=lambda req, _sig=None: (
+            seen_models.append(req.model)
+            or AgentRequestUpdate(model="routed-model")
+        ),
+        get_steering_messages=queues.drain_steering,
+        get_follow_up_messages=queues.drain_follow_up,
+    )
+
+    new_msgs = await run_agent_loop(
+        [user_message("start")],
+        context,
+        config,
+        emit=events.append,
+        stream_fn=_stream_fn,
+    )
+
+    assert call_idx == 3
+    assert seen_models == ["initial-model", "routed-model", "routed-model"]
+    # convert_to_llm converted the non-excluded custom message to a user message and dropped the excluded one
+    assert seen_requests[0][0] == {"role": "user", "content": "included custom note"}
+    assert all(m.get("content") != "hidden note" for m in seen_requests[0])
+    # Request 2 received a standalone ToolResultMessage
+    assert any(
+        m.get("role") == "tool_result" and m.get("tool_call_id") == "t1"
+        for m in seen_requests[1]
+    )
+    # Request 3 received the follow-up message after the first prose completion
+    assert seen_requests[2][-1] == {"role": "user", "content": "follow-up question"}
+
+    event_types = [e.type for e in events]
+    assert event_types[0] == "agent_start"
+    assert "tool_execution_start" in event_types
+    assert "tool_execution_update" in event_types
+    assert "tool_execution_end" in event_types
+    assert event_types[-1] == "agent_end"
+    assert [m["role"] for m in new_msgs] == [
+        "user",
+        "assistant",
+        "tool_result",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+
+    # finish_turn with action="end" stops immediately before polling follow-up queue
+    queues.follow_up_message(user_message("should not run"))
+    end_calls = 0
+
+    async def _end_stream_fn(
+        _messages: list[dict[str, Any]],
+        _tools: list[Tool],
+        _sys: str | None,
+        _sig: Any,
+    ):
+        nonlocal end_calls
+        end_calls += 1
+        yield ModelStreamEvent(type="completed", response=ModelResponse(text="stop here"))
+
+    await run_agent_loop(
+        [user_message("once")],
+        AgentContext(messages=[]),
+        AgentLoopConfig(
+            finish_turn=lambda _turn, _sig=None: AgentTurnDecision(action="end"),
+            get_follow_up_messages=queues.drain_follow_up,
+        ),
+        stream_fn=_end_stream_fn,
+    )
+    assert end_calls == 1
+    assert queues.has_queued_messages()

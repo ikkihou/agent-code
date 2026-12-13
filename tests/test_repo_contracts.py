@@ -387,15 +387,61 @@ def test_instruction_file_references_exist() -> None:
 
 
 def test_canonical_blocks_use_shared_constructors() -> None:
-    """Agent loop and tool execution build canonical blocks via llm.types, not dict literals.
+    """Agent loop and tool execution build canonical messages/blocks via llm.types, not dict literals.
 
     Hand-crafted ``tool_result``/``tool_use`` dicts in the loop and execution path would
     fork the canonical format; the constructors in ``llm/types.py`` are the single source.
     """
-    for name in ("agent_code/agent.py", "agent_code/tool_execution.py"):
+    for name in (
+        "agent_code/agent.py",
+        "agent_code/tool_execution.py",
+        "agent_code/core/loop.py",
+        "agent_code/core/tools.py",
+    ):
         source = (PACKAGE_ROOT.parent / name).read_text(encoding="utf-8")
         assert '{"type": "tool_result"' not in source, name
         assert '{"type": "tool_use"' not in source, name
+        assert '{"role": "tool_result"' not in source, name
+
+
+def test_core_package_structure_and_layering() -> None:
+    """``agent_code.core`` contains loop/events/tools/queues and never imports product modules."""
+    entries = {
+        path.name
+        for path in (PACKAGE_ROOT / "core").iterdir()
+        if path.name != "__pycache__" and not path.name.startswith(".")
+    }
+    assert {"__init__.py", "loop.py", "events.py", "tools.py", "queues.py"} <= entries
+
+    forbidden_prefixes = (
+        "agent_code.agent",
+        "agent_code.wire",
+        "agent_code.session",
+        "agent_code.compaction",
+        "agent_code.memory",
+        "agent_code.permissions",
+        "agent_code.approval",
+        "agent_code.hooks",
+        "agent_code.tool_execution",
+        "agent_code.ui",
+        "agent_code.cli",
+        "agent_code.slash",
+        "agent_code.output",
+    )
+    for path in _python_files(PACKAGE_ROOT / "core"):
+        module = _module_name(path)
+        for imported in _resolved_imports(path):
+            assert not any(
+                imported == prefix or imported.startswith(prefix + ".")
+                for prefix in forbidden_prefixes
+            ), f"{module} must not import product module {imported}"
+
+
+def test_tool_pipeline_uses_metadata_instead_of_tool_name_branches() -> None:
+    """Tool execution pipeline dispatches via tool policy metadata, not ``if call.name == ...``."""
+    source = (PACKAGE_ROOT / "tool_execution.py").read_text(encoding="utf-8")
+    assert "call.name ==" not in source
+    assert "call.name in" not in source
 
 
 def test_llm_package_layering() -> None:

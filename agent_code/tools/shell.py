@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..permissions import check_bash_permission
 from ..shell_runner import run_sync, start_background
 from .core import Tool, ToolContext
 
@@ -41,6 +42,7 @@ def tools() -> list[Tool]:
                 "Avoid cd; use the tool's implicit cwd instead."
             ),
             run=bash,
+            permission_checker=check_bash_permission,
             parameters={
                 "type": "object",
                 "properties": {

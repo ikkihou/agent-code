@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -27,7 +27,7 @@ from ..base import (
     ModelStreamEvent,
 )
 from ..transform import ProtocolConstraints
-from ..types import ToolCall, content_blocks
+from ..types import ToolCall, content_blocks, text_from_message, tool_result_text
 from ..validation import coerce_tool_arguments
 from ._retry import send_with_retry
 from ._sse import iter_sse_events
@@ -69,14 +69,49 @@ class GoogleGenAIProvider:
 
     def _build_request(
         self,
-        messages: list[dict[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
         tools: list[Any] | None,
         system: str | None,
     ) -> dict[str, Any]:
         """Convert canonical history into a generateContent payload."""
+        system_parts: list[str] = [system] if system else []
         contents: list[dict[str, Any]] = []
         for message in messages:
-            role = "model" if message.get("role") == "assistant" else "user"
+            msg_role = message.get("role")
+            if msg_role == "system":
+                sys_text = text_from_message(message)
+                if sys_text:
+                    system_parts.append(sys_text)
+                continue
+            if msg_role in ("tool_result", "toolResult"):
+                tool_name = str(message.get("tool_name", ""))
+                part: dict[str, Any] = {
+                    "functionResponse": {
+                        "name": tool_name,
+                        "response": {
+                            "result": tool_result_text(message),
+                        },
+                    }
+                }
+                if (
+                    contents
+                    and contents[-1].get("role") == "user"
+                    and all(
+                        isinstance(p, dict) and "functionResponse" in p
+                        for p in contents[-1].get("parts", [])
+                    )
+                ):
+                    contents[-1]["parts"].append(part)
+                    _patch_function_response_names(
+                        contents[:-1], contents[-1]["parts"], message
+                    )
+                else:
+                    parts_list = [part]
+                    _patch_function_response_names(contents, parts_list, message)
+                    contents.append({"role": "user", "parts": parts_list})
+                continue
+
+            role = "model" if msg_role == "assistant" else "user"
             content = message.get("content")
             if isinstance(content, str):
                 contents.append({"role": role, "parts": [{"text": content}]})
@@ -124,8 +159,9 @@ class GoogleGenAIProvider:
             "contents": contents,
             "generationConfig": {"maxOutputTokens": self.max_output_tokens},
         }
-        if system:
-            payload["systemInstruction"] = {"parts": [{"text": system}]}
+        combined_system = "\n\n".join(part for part in system_parts if part)
+        if combined_system:
+            payload["systemInstruction"] = {"parts": [{"text": combined_system}]}
         if tools:
             payload["tools"] = [
                 {
@@ -191,7 +227,7 @@ class GoogleGenAIProvider:
 
     async def complete_stream(
         self,
-        messages: list[dict[str, Any]],
+        messages: Sequence[Mapping[str, Any]],
         tools: list[Any] | None = None,
         system: str | None = None,
         *,
@@ -286,7 +322,7 @@ class GoogleGenAIProvider:
 def _patch_function_response_names(
     previous_contents: list[dict[str, Any]],
     parts: list[dict[str, Any]],
-    result_message: dict[str, Any],
+    result_message: Mapping[str, Any],
 ) -> None:
     """Fill ``functionResponse.name`` by pairing each result with its prior functionCall.
 
