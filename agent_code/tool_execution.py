@@ -24,6 +24,7 @@ from .fs_safety import (
 from .hooks import run_tool_hooks
 from .llm import ToolCall
 from .llm.types import make_tool_result_block
+from .llm.validation import ToolArgumentError, validate_tool_arguments
 from .permissions import PermissionRequest, decide_permission
 from .runtime import RuntimeState
 from .tools import ToolContext, ToolRegistry
@@ -31,6 +32,7 @@ from .wire import CommandPreview, DiffPreview, Line, ToolCallCompleted, ToolCall
 
 DIFF_PROMPT_MAX_LINES = 30
 CALL_DETAIL_MAX_CHARS = 8000
+TOOL_ERROR_MAX_CHARS = 2000
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,21 @@ class EditPreview:
 def _error_block(tool_call_id: str, content: str) -> dict[str, Any]:
     """Build an error ``tool_result`` content block."""
     return make_tool_result_block(tool_call_id, content, is_error=True)
+
+
+def _exception_block(tool_call_id: str, exc: BaseException) -> dict[str, Any]:
+    """Build an error ``tool_result`` for a tool that raised instead of returning.
+
+    A crash inside one tool must not end the run: the model gets the failure as a
+    normal tool result and can correct course.
+    """
+    detail = str(exc).strip() or exc.__class__.__name__
+    if len(detail) > TOOL_ERROR_MAX_CHARS:
+        detail = (
+            detail[:TOOL_ERROR_MAX_CHARS]
+            + f"… ({len(detail) - TOOL_ERROR_MAX_CHARS} chars elided)"
+        )
+    return _error_block(tool_call_id, f"error: tool raised {exc.__class__.__name__}: {detail}")
 
 
 def _truncate_diff(diff: str, max_lines: int = DIFF_PROMPT_MAX_LINES) -> str:
@@ -213,14 +230,14 @@ def _complete_call(
     return block
 
 
-async def execute_one_tool_call(
+async def _execute_tool_call(
     call: ToolCall,
     ctx: ToolContext,
     state: RuntimeState,
     tools: ToolRegistry,
     wire: Wire,
 ) -> dict[str, Any]:
-    """Execute one tool call through permissions, hooks, preflight, and confirmation."""
+    """Run one tool call through permissions, hooks, preflight, and confirmation."""
     wire.send(
         ToolCallStarted(
             call_id=call.id,
@@ -237,6 +254,20 @@ async def execute_one_tool_call(
             _error_block(call.id, "error: interrupted by user"),
             outcome="skipped",
         )
+
+    # Arguments are checked before the permission decision, which reads them.
+    if call.arguments_error:
+        return _complete_call(
+            wire,
+            call,
+            _error_block(call.id, f'Invalid arguments for tool "{call.name}": {call.arguments_error}'),
+        )
+    tool = tools.get(call.name)
+    if tool is not None:
+        try:
+            validate_tool_arguments(tool.name, tool.parameters, call.arguments)
+        except ToolArgumentError as exc:
+            return _complete_call(wire, call, _error_block(call.id, str(exc)))
 
     decision = decide_permission(
         PermissionRequest(
@@ -301,6 +332,7 @@ async def execute_one_tool_call(
         if block is not None:
             return _complete_call(wire, call, block, outcome="declined" if declined else "")
 
+    # A crash inside the tool is reported by execute_one_tool_call as an error result.
     result = await tools.run(call, ctx)
     is_aborted = state.abort_event.is_set()
     block = make_tool_result_block(
@@ -311,17 +343,76 @@ async def execute_one_tool_call(
     _complete_call(wire, call, block)
 
     if not result.is_error and not is_aborted:
-        for hook in await run_tool_hooks(
-            "PostToolUse",
-            call.name,
-            call.arguments,
-            ctx.cwd,
-            tool_result=result.content,
-            signal=state.abort_event,
-        ):
+        try:
+            post_hooks = await run_tool_hooks(
+                "PostToolUse",
+                call.name,
+                call.arguments,
+                ctx.cwd,
+                tool_result=result.content,
+                signal=state.abort_event,
+            )
+        except Exception as exc:
+            # The tool already ran and its result is settled; a hook failure cannot undo it.
+            wire.send(Line(f"hook: PostToolUse {call.name} warning: {exc}"))
+            post_hooks = []
+        for hook in post_hooks:
             status = "ok" if hook["success"] else f"warning: {hook['output']}"
             wire.send(Line(f"hook: PostToolUse {call.name} {status}"))
     return block
+
+
+async def execute_one_tool_call(
+    call: ToolCall,
+    ctx: ToolContext,
+    state: RuntimeState,
+    tools: ToolRegistry,
+    wire: Wire,
+) -> dict[str, Any]:
+    """Execute one tool call and return its settled ``tool_result`` block.
+
+    Every failure comes back as an error block -- including a crash inside the tool
+    or anywhere in this pipeline -- so one broken call cannot end the run or discard
+    its siblings' results in a parallel batch. Cancellation and ``KeyboardInterrupt``
+    still propagate.
+    """
+    try:
+        return await _execute_tool_call(call, ctx, state, tools, wire)
+    except Exception as exc:
+        return _complete_call(wire, call, _exception_block(call.id, exc))
+
+
+def fail_truncated_tool_calls(calls: list[ToolCall], wire: Wire) -> list[dict[str, Any]]:
+    """Return an error result for every call in an output-truncated assistant message.
+
+    A ``max_tokens`` stop means the argument text may have been cut mid-JSON. A
+    truncated call can still parse and pass validation while missing arguments, so
+    none of them are safe to run; the model is asked to re-issue them in full.
+    """
+    blocks: list[dict[str, Any]] = []
+    for call in calls:
+        wire.send(
+            ToolCallStarted(
+                call_id=call.id,
+                name=call.name,
+                args_preview=_format_args_preview(call.arguments),
+                args_full=_format_args_full(call.arguments),
+            )
+        )
+        blocks.append(
+            _complete_call(
+                wire,
+                call,
+                _error_block(
+                    call.id,
+                    f'Tool call "{call.name}" was not executed: the response hit the '
+                    "output token limit, so its arguments may be truncated. "
+                    "Re-issue the tool call with complete arguments.",
+                ),
+                outcome="skipped",
+            )
+        )
+    return blocks
 
 
 def partition_tool_calls(calls: list[ToolCall], tools: ToolRegistry) -> list[list[ToolCall]]:

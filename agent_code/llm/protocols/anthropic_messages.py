@@ -28,6 +28,7 @@ from ..base import (
 )
 from ..transform import ProtocolConstraints
 from ..types import ToolCall
+from ..validation import coerce_tool_arguments, parse_tool_arguments
 
 _REQUEST_CONNECT_TIMEOUT_S = 10.0
 _REQUEST_READ_TIMEOUT_S = 600.0
@@ -44,11 +45,6 @@ def _to_anthropic_tools(tools: list[Any]) -> list[dict[str, Any]]:
         }
         for tool in tools
     ]
-
-
-def _parse_tool_input(value: object) -> dict[str, Any]:
-    """Normalize a tool input payload to a dictionary."""
-    return value if isinstance(value, dict) else {}
 
 
 def _content_block_to_dict(block: Any) -> dict[str, Any]:
@@ -84,22 +80,44 @@ def _to_token_usage(response: Any) -> TokenUsage | None:
     )
 
 
-def _to_model_response(response: Any) -> ModelResponse:
+def _tool_arguments(raw: str, parsed_input: object) -> tuple[dict[str, Any], str | None]:
+    """Return ``(arguments, error)`` for one ``tool_use`` block.
+
+    ``raw`` is the argument text the stream carried. When the stream sent none (a
+    no-argument tool, or a provider that fills ``input`` up front) the SDK's parsed
+    value is used. Otherwise ``raw`` is parsed here: the SDK decodes partial JSON
+    leniently, so truncated arguments arrive as ``{}`` with no trace of the problem.
+    """
+    if raw.strip():
+        parsed, error = parse_tool_arguments(raw)
+    else:
+        parsed, error = coerce_tool_arguments(parsed_input)
+    return (parsed if parsed is not None else {}), error
+
+
+def _to_model_response(
+    response: Any,
+    raw_tool_inputs: dict[int, str] | None = None,
+) -> ModelResponse:
     """Convert an Anthropic API message into a canonical ModelResponse."""
     text_parts: list[str] = []
     tool_calls: list[ToolCall] = []
     assistant_content: list[dict[str, Any]] = []
 
-    for block in response.content:
+    for index, block in enumerate(response.content):
         assistant_content.append(_content_block_to_dict(block))
         if block.type == "text":
             text_parts.append(block.text)
         elif block.type == "tool_use":
+            arguments, arguments_error = _tool_arguments(
+                (raw_tool_inputs or {}).get(index, ""), block.input
+            )
             tool_calls.append(
                 ToolCall(
                     id=block.id,
                     name=block.name,
-                    arguments=_parse_tool_input(block.input),
+                    arguments=arguments,
+                    arguments_error=arguments_error,
                 )
             )
 
@@ -110,6 +128,16 @@ def _to_model_response(response: Any) -> ModelResponse:
         stop_reason=response.stop_reason or "end_turn",
         usage=_to_token_usage(response),
     )
+
+
+def _input_json_delta(event: Any) -> tuple[int, str] | None:
+    """Return ``(index, partial_json)`` when ``event`` carries tool-argument text."""
+    if getattr(event, "type", None) != "content_block_delta":
+        return None
+    delta = event.delta
+    if getattr(delta, "type", None) != "input_json_delta":
+        return None
+    return int(event.index), str(delta.partial_json)
 
 
 def _translate_sdk_delta(event: Any) -> ModelStreamEvent | None:
@@ -224,6 +252,7 @@ class AnthropicProvider:
             raise ModelRequestAborted()
 
         kwargs = self._build_request_kwargs(messages, tools, system)
+        raw_tool_inputs: dict[int, str] = {}
         try:
             async with self.client.messages.stream(**kwargs) as stream:
                 pending: asyncio.Future[Any] = asyncio.ensure_future(stream.__anext__())
@@ -240,6 +269,11 @@ class AnthropicProvider:
                         break
                     pending = asyncio.ensure_future(stream.__anext__())
 
+                    delta = _input_json_delta(event)
+                    if delta is not None:
+                        index, partial_json = delta
+                        raw_tool_inputs[index] = raw_tool_inputs.get(index, "") + partial_json
+
                     stream_event = _translate_sdk_delta(event)
                     if stream_event is not None:
                         yield stream_event
@@ -249,7 +283,9 @@ class AnthropicProvider:
 
                 yield ModelStreamEvent(
                     type="completed",
-                    response=_to_model_response(await stream.get_final_message()),
+                    response=_to_model_response(
+                        await stream.get_final_message(), raw_tool_inputs
+                    ),
                 )
         except (ModelRequestAborted, asyncio.CancelledError):
             raise

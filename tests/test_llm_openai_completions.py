@@ -290,3 +290,93 @@ async def test_stream_abort_raises() -> None:
                 pass
     finally:
         httpx.AsyncClient.send = original
+
+
+# ---- malformed tool arguments and transient failures --------------------------
+
+
+@pytest.mark.asyncio
+async def test_stream_truncated_tool_arguments_report_the_raw_text() -> None:
+    """Truncated argument JSON must not degrade into an empty argument object."""
+    provider = OpenAICompletionsProvider(model="gpt-test", api_key="k")
+    chunks = _chat_chunks(
+        deltas=[],
+        tool_deltas=[
+            {"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": '{"path": "a'}},
+        ],
+        finish="tool_calls",
+    )
+
+    async def fake_send(self: Any, request: httpx.Request, **kw: Any) -> Any:
+        return _sse_response(chunks)
+
+    original = httpx.AsyncClient.send
+    _patch_send(fake_send)
+    try:
+        events = await _collect(provider, [user_message("hi")])
+    finally:
+        httpx.AsyncClient.send = original
+
+    final = events[-1].response
+    assert final is not None and final.tool_calls is not None
+    call = final.tool_calls[0]
+    assert call.arguments == {}
+    assert call.arguments_error is not None
+    assert '{"path": "a' in call.arguments_error
+
+
+@pytest.mark.asyncio
+async def test_stream_429_is_retried_before_any_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = OpenAICompletionsProvider(model="gpt-test", api_key="k")
+    chunks = _chat_chunks(deltas=["ok"], finish="stop")
+    attempts = 0
+
+    async def fake_sleep(delay: float, signal: Any = None) -> None:
+        return None
+
+    monkeypatch.setattr("agent_code.llm.protocols._retry.sleep_with_signal", fake_sleep)
+
+    async def fake_send(self: Any, request: httpx.Request, **kw: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429, headers={"retry-after": "0"}, request=request)
+        return _sse_response(chunks)
+
+    original = httpx.AsyncClient.send
+    _patch_send(fake_send)
+    try:
+        events = await _collect(provider, [user_message("hi")])
+    finally:
+        httpx.AsyncClient.send = original
+
+    assert attempts == 2
+    final = events[-1].response
+    assert final is not None and final.text == "ok"
+
+
+@pytest.mark.asyncio
+async def test_stream_500_is_not_retried_once_it_is_final(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = OpenAICompletionsProvider(model="gpt-test", api_key="k")
+    attempts = 0
+
+    async def fake_sleep(delay: float, signal: Any = None) -> None:
+        return None
+
+    monkeypatch.setattr("agent_code.llm.protocols._retry.sleep_with_signal", fake_sleep)
+
+    async def fake_send(self: Any, request: httpx.Request, **kw: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(500, request=request)
+
+    original = httpx.AsyncClient.send
+    _patch_send(fake_send)
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            await _collect(provider, [user_message("hi")])
+    finally:
+        httpx.AsyncClient.send = original
+
+    # One initial attempt plus the shared retry budget; no more.
+    assert attempts == 3

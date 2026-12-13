@@ -201,3 +201,54 @@ async def test_stream_max_tokens_maps() -> None:
 
     final = events[-1].response
     assert final is not None and final.stop_reason == "max_tokens"
+
+
+@pytest.mark.asyncio
+async def test_stream_non_object_tool_arguments_are_reported() -> None:
+    provider = GoogleGenAIProvider(model="gemini-test", api_key="k")
+    chunks = _gem_chunks(
+        parts_batches=[[{"functionCall": {"name": "bash", "args": ["ls"]}}]],
+        finish="STOP",
+    )
+
+    async def fake_send(self: Any, request: httpx.Request, **kw: Any) -> Any:
+        return _sse_response(chunks)
+
+    original = httpx.AsyncClient.send
+    _patch_send(fake_send)
+    try:
+        events = [e async for e in provider.complete_stream([user_message("run")])]
+    finally:
+        _patch_send(original)
+
+    final = events[-1].response
+    assert final is not None and final.tool_calls is not None
+    call = final.tool_calls[0]
+    assert call.arguments == {}
+    assert call.arguments_error is not None
+    assert "expected a JSON object, got array" in call.arguments_error
+
+
+@pytest.mark.asyncio
+async def test_stream_no_argument_call_stays_valid() -> None:
+    """A functionCall without ``args`` is a no-argument call, not a malformed one."""
+    provider = GoogleGenAIProvider(model="gemini-test", api_key="k")
+    chunks = _gem_chunks(
+        parts_batches=[[{"functionCall": {"name": "cron_list"}}]],
+        finish="STOP",
+    )
+
+    async def fake_send(self: Any, request: httpx.Request, **kw: Any) -> Any:
+        return _sse_response(chunks)
+
+    original = httpx.AsyncClient.send
+    _patch_send(fake_send)
+    try:
+        events = [e async for e in provider.complete_stream([user_message("run")])]
+    finally:
+        _patch_send(original)
+
+    final = events[-1].response
+    assert final is not None and final.tool_calls is not None
+    assert final.tool_calls[0].arguments == {}
+    assert final.tool_calls[0].arguments_error is None

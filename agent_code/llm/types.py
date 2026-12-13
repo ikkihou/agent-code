@@ -17,11 +17,17 @@ from typing import Any
 
 @dataclass
 class ToolCall:
-    """Single tool invocation requested by the model."""
+    """Single tool invocation requested by the model.
+
+    ``arguments_error`` is set when the model's argument text was not a usable JSON
+    object. ``arguments`` is then empty and the error quotes what was received, so
+    the call can be reported as malformed instead of as "you forgot the arguments".
+    """
 
     id: str
     name: str
     arguments: dict[str, Any]
+    arguments_error: str | None = None
 
 
 # ---- Message-level helpers ---------------------------------------------------

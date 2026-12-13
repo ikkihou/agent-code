@@ -201,3 +201,37 @@ async def test_stream_text_roundtrip() -> None:
     assert final.text == "Hey"
     assert final.assistant_content == [{"type": "text", "text": "Hey"}]
 
+
+
+@pytest.mark.asyncio
+async def test_stream_truncated_tool_arguments_report_the_raw_text() -> None:
+    provider = OpenAIResponsesProvider(model="gpt-test", api_key="k")
+    chunks = _resp_chunks(
+        [
+            {"type": "response.output_item.added",
+             "item": {"type": "function_call", "call_id": "c9", "name": "read_file"},
+             "output_index": 0},
+            {"type": "response.function_call_arguments.delta", "delta": '{"path": "a', "output_index": 0},
+            {"type": "response.output_item.done",
+             "item": {"type": "function_call", "call_id": "c9", "name": "read_file"},
+             "output_index": 0},
+            {"type": "response.completed", "response": {"status": "completed"}},
+        ]
+    )
+
+    async def fake_send(self: Any, request: httpx.Request, **kw: Any) -> Any:
+        return _sse_response(chunks)
+
+    original = httpx.AsyncClient.send
+    _patch_send(fake_send)
+    try:
+        events = [e async for e in provider.complete_stream([user_message("hi")])]
+    finally:
+        _patch_send(original)
+
+    final = events[-1].response
+    assert final is not None and final.tool_calls is not None
+    call = final.tool_calls[0]
+    assert call.arguments == {}
+    assert call.arguments_error is not None
+    assert '{"path": "a' in call.arguments_error

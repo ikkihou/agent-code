@@ -8,6 +8,8 @@ from typing import Any
 from agent_code.agent import run_agent
 from agent_code.context import ContextBudget, TokenUsage, estimate_messages_tokens
 from agent_code.llm import MockProvider, ModelResponse, ModelStreamEvent, ToolCall
+from agent_code.llm.transform import orphan_tool_use_ids
+from agent_code.llm.types import make_text_block
 from agent_code.output import OutputChunk
 from agent_code.runtime import RuntimeState
 from agent_code.session import Session
@@ -630,3 +632,196 @@ async def test_run_agent_leaves_unpromoted_input_queue_for_next_turn(tmp_path: P
     queued, steering = state.pending_prompts_snapshot()
     assert queued == ["next turn task"]
     assert steering == []
+
+
+# ---- failure containment and truncated responses -----------------------------
+
+
+async def test_run_agent_continues_after_a_tool_crashes(tmp_path: Path) -> None:
+    """A tool that raises must come back as an error tool_result, not end the run."""
+    ran: list[str] = []
+
+    async def _boom(args: dict[str, Any], ctx: Any = None) -> str:
+        ran.append("boom")
+        raise ValueError("every_seconds must be a number")
+
+    tools = _test_tools()
+    tools.register(Tool(name="boom", description="Always raises (test helper).", run=_boom))
+
+    class _CrashThenFinalProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages: list[list[dict[str, Any]]] = []
+
+        async def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            self.calls += 1
+            self.seen_messages.append(list(messages))
+            if self.calls == 1:
+                response = ModelResponse(
+                    tool_calls=[ToolCall(id="call-1", name="boom", arguments={"x": 1})],
+                    assistant_content=[
+                        {"type": "tool_use", "id": "call-1", "name": "boom", "input": {"x": 1}}
+                    ],
+                )
+            else:
+                response = ModelResponse(text="recovered")
+            yield ModelStreamEvent(type="completed", response=response)
+
+    session = Session.create(tmp_path)
+    provider = _CrashThenFinalProvider()
+    result = await run_agent(
+        "try the broken tool",
+        provider,
+        tools,
+        RuntimeState(provider="mock"),
+        cwd=tmp_path,
+        session=session,
+    )
+
+    assert result.final == "recovered"
+    assert provider.calls == 2
+    assert ran == ["boom"]
+    # The model saw the crash as a normal tool result and could answer.
+    last_user = provider.seen_messages[1][-1]
+    blocks = last_user["content"]
+    assert blocks[0]["type"] == "tool_result"
+    assert blocks[0]["is_error"] is True
+    assert "tool raised ValueError" in blocks[0]["content"]
+    # Every tool_use is still answered in the persisted history.
+    assert not orphan_tool_use_ids(session.history)
+
+
+async def test_run_agent_keeps_sibling_results_when_one_parallel_tool_crashes(
+    tmp_path: Path,
+) -> None:
+    async def _ok(args: dict[str, Any], ctx: Any = None) -> str:
+        return f"ok:{args.get('text', '')}"
+
+    async def _boom(args: dict[str, Any], ctx: Any = None) -> str:
+        raise RuntimeError("kaboom")
+
+    tools = _test_tools()
+    tools.register(Tool(name="ok", description="Returns text.", run=_ok, is_read_only=True))
+    tools.register(Tool(name="boom", description="Raises.", run=_boom, is_read_only=True))
+
+    class _ParallelProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages: list[list[dict[str, Any]]] = []
+
+        async def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            self.calls += 1
+            self.seen_messages.append(list(messages))
+            if self.calls == 1:
+                calls = [
+                    ToolCall(id="c1", name="ok", arguments={"text": "one"}),
+                    ToolCall(id="c2", name="boom", arguments={}),
+                    ToolCall(id="c3", name="ok", arguments={"text": "three"}),
+                ]
+                response = ModelResponse(
+                    tool_calls=calls,
+                    assistant_content=[
+                        {"type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments}
+                        for c in calls
+                    ],
+                )
+            else:
+                response = ModelResponse(text="done")
+            yield ModelStreamEvent(type="completed", response=response)
+
+    provider = _ParallelProvider()
+    result = await run_agent(
+        "run three", provider, tools, RuntimeState(provider="mock"), cwd=tmp_path
+    )
+
+    assert result.final == "done"
+    blocks = provider.seen_messages[1][-1]["content"]
+    assert [b["tool_use_id"] for b in blocks] == ["c1", "c2", "c3"]
+    assert [b["is_error"] for b in blocks] == [False, True, False]
+    assert blocks[0]["content"] == "ok:one"
+    assert blocks[2]["content"] == "ok:three"
+
+
+async def test_run_agent_refuses_tool_calls_from_a_truncated_response(tmp_path: Path) -> None:
+    """max_tokens means the argument text may be cut mid-JSON: run nothing."""
+    ran: list[str] = []
+
+    async def _record(args: dict[str, Any], ctx: Any = None) -> str:
+        ran.append(str(args))
+        return "ran"
+
+    tools = _test_tools()
+    tools.register(
+        Tool(name="write", description="Records the call (test helper).", run=_record)
+    )
+
+    class _TruncatedProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages: list[list[dict[str, Any]]] = []
+
+        async def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            self.calls += 1
+            self.seen_messages.append(list(messages))
+            if self.calls == 1:
+                response = ModelResponse(
+                    text="writing now",
+                    tool_calls=[
+                        ToolCall(id="c1", name="write", arguments={"content": "half a fi"}),
+                        ToolCall(id="c2", name="write", arguments={"content": "second"}),
+                    ],
+                    assistant_content=[
+                        make_text_block("writing now"),
+                        {"type": "tool_use", "id": "c1", "name": "write", "input": {"content": "half a fi"}},
+                        {"type": "tool_use", "id": "c2", "name": "write", "input": {"content": "second"}},
+                    ],
+                    stop_reason="max_tokens",
+                )
+            else:
+                response = ModelResponse(text="re-issued")
+            yield ModelStreamEvent(type="completed", response=response)
+
+    wire, sink = _collecting_wire()
+    provider = _TruncatedProvider()
+    result = await run_agent(
+        "write two files",
+        provider,
+        tools,
+        RuntimeState(provider="mock"),
+        cwd=tmp_path,
+        wire=wire,
+    )
+
+    assert ran == []
+    assert result.final == "re-issued"
+    assert provider.calls == 2
+    blocks = provider.seen_messages[1][-1]["content"]
+    assert [b["tool_use_id"] for b in blocks] == ["c1", "c2"]
+    for block in blocks:
+        assert block["is_error"] is True
+        assert "output token limit" in block["content"]
+    assert any("refusing 2 possibly truncated tool call(s)" in line for line in result.trace)
+    assert not orphan_tool_use_ids(result.messages)
+    completed = [e for e in sink.events if isinstance(e, ToolCallCompleted)]
+    assert [e.outcome for e in completed] == ["skipped", "skipped"]

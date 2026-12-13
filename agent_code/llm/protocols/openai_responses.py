@@ -27,6 +27,8 @@ from ..base import (
 )
 from ..transform import ProtocolConstraints
 from ..types import ToolCall, content_blocks
+from ..validation import parse_tool_arguments
+from ._retry import send_with_retry
 from ._sse import iter_sse_events, openai_done
 
 _CONNECT_TIMEOUT_S = 10.0
@@ -249,7 +251,7 @@ class OpenAIResponsesProvider:
                     json=payload,
                     headers=headers,
                 )
-                response = await client.send(request, stream=True)
+                response = await send_with_retry(client, request, signal=signal)
                 try:
                     response.raise_for_status()
                     async for sse in iter_sse_events(response, signal=signal):
@@ -304,17 +306,13 @@ class OpenAIResponsesProvider:
                                     },
                                 )
                                 arguments = "".join(arguments_acc.pop(output_index, []))
-                                try:
-                                    parsed = json.loads(arguments) if arguments else {}
-                                except json.JSONDecodeError:
-                                    parsed = {}
-                                if not isinstance(parsed, dict):
-                                    parsed = {}
+                                parsed, parse_error = parse_tool_arguments(arguments)
                                 tool_calls.append(
                                     ToolCall(
                                         id=str(pending.get("call_id", "")),
                                         name=str(pending.get("name", "")),
-                                        arguments=parsed,
+                                        arguments=parsed if parsed is not None else {},
+                                        arguments_error=parse_error,
                                     )
                                 )
                         elif event_type == "response.completed":

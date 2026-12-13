@@ -30,11 +30,12 @@ from ..base import (
 )
 from ..transform import ProtocolConstraints
 from ..types import ToolCall, content_blocks
+from ..validation import parse_tool_arguments
+from ._retry import send_with_retry
 from ._sse import iter_sse_events, openai_done
 
 _CONNECT_TIMEOUT_S = 10.0
 _READ_TIMEOUT_S = 600.0
-_MAX_RETRIES = 2
 
 _STOP_REASON_MAP = {
     "stop": "end_turn",
@@ -200,17 +201,12 @@ class OpenAICompletionsProvider:
         tool_calls: list[ToolCall] = []
         for index in sorted(tool_call_acc):
             entry = tool_call_acc[index]
-            arguments = entry.get("arguments", "")
-            try:
-                parsed = json.loads(arguments) if arguments else {}
-            except json.JSONDecodeError:
-                parsed = {}
-            if not isinstance(parsed, dict):
-                parsed = {}
+            parsed, parse_error = parse_tool_arguments(entry.get("arguments", ""))
             call = ToolCall(
                 id=str(entry.get("id", f"call_{index}")),
                 name=str(entry.get("name", "")),
-                arguments=parsed,
+                arguments=parsed if parsed is not None else {},
+                arguments_error=parse_error,
             )
             tool_calls.append(call)
             content.append(
@@ -269,7 +265,7 @@ class OpenAICompletionsProvider:
                     json=payload,
                     headers=headers,
                 )
-                response = await client.send(request, stream=True)
+                response = await send_with_retry(client, request, signal=signal)
                 try:
                     response.raise_for_status()
                     async for sse in iter_sse_events(response, signal=signal):

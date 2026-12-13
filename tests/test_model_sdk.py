@@ -268,3 +268,73 @@ async def test_stream_error_is_raised() -> None:
 
     with pytest.raises(Exception):
         await _collect(provider)
+
+
+async def test_truncated_tool_arguments_report_the_raw_text() -> None:
+    """The SDK decodes partial JSON leniently, so truncated input arrives as ``{}``.
+
+    Without the adapter tracking the raw argument text, that looks exactly like a
+    call that forgot its arguments.
+    """
+    body = _sse(
+        [
+            _message_start("m1"),
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "tool_use", "id": "toolu_1", "name": "glob", "input": {}},
+                },
+            ),
+            (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "input_json_delta", "partial_json": '{"pattern": "*.p'},
+                },
+            ),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            *_message_stop("tool_use"),
+        ]
+    )
+    provider = _provider(_handler(body))
+
+    events = await _collect(provider)
+
+    completed = [e for e in events if e.type == "completed"][0]
+    assert completed.response is not None
+    assert completed.response.tool_calls is not None
+    call = completed.response.tool_calls[0]
+    assert call.arguments == {}
+    assert call.arguments_error is not None
+    assert '{"pattern": "*.p' in call.arguments_error
+
+
+async def test_no_argument_tool_call_stays_valid() -> None:
+    """A tool_use block with no argument text is a no-argument call, not a malformed one."""
+    body = _sse(
+        [
+            _message_start("m1"),
+            (
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "tool_use", "id": "toolu_1", "name": "cron_list", "input": {}},
+                },
+            ),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            *_message_stop("tool_use"),
+        ]
+    )
+    provider = _provider(_handler(body))
+
+    events = await _collect(provider)
+
+    completed = [e for e in events if e.type == "completed"][0]
+    assert completed.response is not None
+    assert completed.response.tool_calls is not None
+    assert completed.response.tool_calls[0].arguments == {}
+    assert completed.response.tool_calls[0].arguments_error is None

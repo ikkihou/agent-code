@@ -28,6 +28,8 @@ from ..base import (
 )
 from ..transform import ProtocolConstraints
 from ..types import ToolCall, content_blocks
+from ..validation import coerce_tool_arguments
+from ._retry import send_with_retry
 from ._sse import iter_sse_events
 
 _CONNECT_TIMEOUT_S = 10.0
@@ -218,7 +220,7 @@ class GoogleGenAIProvider:
                 ),
             ) as client:
                 request = client.build_request("POST", url, json=payload)
-                response = await client.send(request, stream=True)
+                response = await send_with_retry(client, request, signal=signal)
                 try:
                     response.raise_for_status()
                     async for sse in iter_sse_events(response, signal=signal):
@@ -252,11 +254,13 @@ class GoogleGenAIProvider:
                                 elif "functionCall" in part:
                                     fc = part["functionCall"]
                                     call_counter += 1
+                                    parsed, parse_error = coerce_tool_arguments(fc.get("args"))
                                     tool_calls.append(
                                         ToolCall(
                                             id=str(fc.get("id") or f"gc_{call_counter}"),
                                             name=str(fc.get("name", "")),
-                                            arguments=fc.get("args") or {},
+                                            arguments=parsed if parsed is not None else {},
+                                            arguments_error=parse_error,
                                         )
                                     )
                 finally:

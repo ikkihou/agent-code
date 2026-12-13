@@ -40,6 +40,7 @@ from .tool_execution import (
     approve_plan,
     execute_one_tool_call,
     execute_plan_boundary_calls,
+    fail_truncated_tool_calls,
     partition_tool_calls,
 )
 from .tools import ToolContext, ToolRegistry
@@ -278,6 +279,8 @@ async def _execute_tool_batch(
                 await execute_one_tool_call(batch[0], ctx, state, tools, wire)
             )
         else:
+            # execute_one_tool_call never raises for a tool failure, so one broken
+            # call cannot discard the results of its siblings.
             results = await asyncio.gather(
                 *(
                     execute_one_tool_call(call, ctx, state, tools, wire)
@@ -427,13 +430,22 @@ async def run_agent(
             last_tool_signature = current_sig
             repeat_tool_count = 1
 
-        tool_result_blocks = await _execute_tool_batch(
-            response.tool_calls,
-            ctx,
-            state,
-            tools,
-            active_wire,
-        )
+        if response.stop_reason == "max_tokens":
+            _emit_line(
+                f"max_tokens reached — refusing {len(response.tool_calls)} "
+                "possibly truncated tool call(s)",
+                active_wire,
+                trace,
+            )
+            tool_result_blocks = fail_truncated_tool_calls(response.tool_calls, active_wire)
+        else:
+            tool_result_blocks = await _execute_tool_batch(
+                response.tool_calls,
+                ctx,
+                state,
+                tools,
+                active_wire,
+            )
         if repeat_tool_count == _REPEAT_TOOL_WARN_THRESHOLD:
             tool_result_blocks.append(
                 {

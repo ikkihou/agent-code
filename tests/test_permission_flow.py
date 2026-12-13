@@ -1,5 +1,5 @@
 """Direct unit tests for the tool_execution module: permission flow, confirmation
-routing, the plan boundary and parallel grouping.
+routing, the plan boundary, parallel grouping, and failure containment.
 
 Everything goes through pure functions / a fake asker; no real user files and no network
 requests.
@@ -7,8 +7,10 @@ requests.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
+from agent_code import tool_execution
 from agent_code.llm import ToolCall
 from agent_code.runtime import RuntimeState
 
@@ -36,10 +38,17 @@ from agent_code.tool_execution import (
     approve_plan,
     execute_one_tool_call,
     execute_plan_boundary_calls,
+    fail_truncated_tool_calls,
     partition_tool_calls,
 )
 from agent_code.tools import Tool, ToolContext, ToolRegistry
-from agent_code.wire import CommandPreview, DiffPreview, ToolCallStarted, Wire
+from agent_code.wire import (
+    CommandPreview,
+    DiffPreview,
+    ToolCallCompleted,
+    ToolCallStarted,
+    Wire,
+)
 
 
 def _tool(name: str, *, read_only: bool = False, output: str = "ok") -> Tool:
@@ -410,3 +419,189 @@ async def test_execute_one_tool_call_short_circuits_when_abort_event_is_set(tmp_
     assert "interrupted by user" in b2["content"]
     assert ran == []
     assert len(prompts) == 1
+
+
+# ---- failure containment: one broken call must not end the run ---------------
+
+
+async def test_execute_one_tool_call_reports_a_tool_crash_as_an_error_result(tmp_path) -> None:
+    async def _boom(args: dict, ctx: object) -> str:
+        raise ValueError("int() argument must be a string")
+
+    reg = _registry(Tool("cron_create", "cron_create", run=_boom))
+    block, events = await _run(
+        _call("cron_create", every_seconds="soon"), ToolContext(cwd=tmp_path), RuntimeState(), reg
+    )
+    assert block["is_error"] is True
+    assert "tool raised ValueError" in block["content"]
+    assert "int() argument must be a string" in block["content"]
+    assert block["tool_use_id"] == "call-cron_create"
+    assert any(isinstance(e, ToolCallCompleted) and e.is_error for e in events)
+
+
+async def test_execute_one_tool_call_reports_a_pipeline_crash_as_an_error_result(
+    tmp_path, monkeypatch
+) -> None:
+    """A crash before the tool runs (here: the permission layer) is contained too."""
+
+    def _explode(request):
+        raise RuntimeError("permission layer is broken")
+
+    monkeypatch.setattr(tool_execution, "decide_permission", _explode)
+    reg = _registry(_tool("echo", output="ok"))
+    block, _ = await _run(_call("echo"), ToolContext(cwd=tmp_path), RuntimeState(), reg)
+    assert block["is_error"] is True
+    assert "tool raised RuntimeError" in block["content"]
+
+
+async def test_tool_crash_message_is_truncated(tmp_path) -> None:
+    async def _boom(args: dict, ctx: object) -> str:
+        raise ValueError("x" * 10_000)
+
+    reg = _registry(Tool("echo", "echo", run=_boom))
+    block, _ = await _run(_call("echo"), ToolContext(cwd=tmp_path), RuntimeState(), reg)
+    assert "chars elided" in block["content"]
+
+
+async def test_parallel_batch_keeps_sibling_results_when_one_tool_crashes(tmp_path) -> None:
+    ran: list[str] = []
+
+    async def _ok(args: dict, ctx: object) -> str:
+        ran.append("ok")
+        return "fine"
+
+    async def _boom(args: dict, ctx: object) -> str:
+        ran.append("boom")
+        raise KeyError("missing")
+
+    reg = _registry(Tool("a", "a", run=_ok, is_read_only=True), Tool("b", "b", run=_boom, is_read_only=True))
+    calls = [_call("a"), _call("b"), _call("a")]
+    ctx = ToolContext(cwd=tmp_path)
+    state = RuntimeState()
+    wire, _ = _collecting_wire()
+
+    blocks = []
+    for batch in partition_tool_calls(calls, reg):
+        blocks.extend(
+            await asyncio.gather(*(execute_one_tool_call(c, ctx, state, reg, wire) for c in batch))
+        )
+
+    assert [b["is_error"] for b in blocks] == [False, True, False]
+    assert blocks[0]["content"] == "fine"
+    assert blocks[2]["content"] == "fine"
+    assert "tool raised KeyError" in blocks[1]["content"]
+    assert ran.count("ok") == 2
+
+
+# ---- argument validation -----------------------------------------------------
+
+
+async def test_execute_one_tool_call_rejects_arguments_that_fail_the_schema(tmp_path) -> None:
+    ran: list[str] = []
+
+    async def _record(args: dict, ctx: object) -> str:
+        ran.append("ran")
+        return "ok"
+
+    tool = Tool(
+        "cron_create",
+        "cron_create",
+        run=_record,
+        parameters={
+            "type": "object",
+            "properties": {"slash": {"type": "string"}, "every_seconds": {"type": "integer"}},
+            "required": ["slash", "every_seconds"],
+        },
+    )
+    reg = _registry(tool)
+    block, _ = await _run(
+        _call("cron_create", slash="/help", every_seconds="soon"),
+        ToolContext(cwd=tmp_path),
+        RuntimeState(),
+        reg,
+    )
+    assert block["is_error"] is True
+    assert "every_seconds: expected integer, got string" in block["content"]
+    assert ran == []  # the tool never ran
+
+
+async def test_execute_one_tool_call_reports_a_missing_required_argument(tmp_path) -> None:
+    tool = Tool(
+        "read_file",
+        "read_file",
+        run=_tool("read_file").run,
+        is_read_only=True,
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    )
+    block, _ = await _run(
+        _call("read_file"), ToolContext(cwd=tmp_path), RuntimeState(), _registry(tool)
+    )
+    assert block["is_error"] is True
+    assert "missing required property 'path'" in block["content"]
+
+
+async def test_execute_one_tool_call_reports_malformed_argument_text(tmp_path) -> None:
+    """A call whose argument JSON never parsed must say so, not 'missing argument'."""
+    ran: list[str] = []
+
+    async def _record(args: dict, ctx: object) -> str:
+        ran.append("ran")
+        return "ok"
+
+    reg = _registry(
+        Tool(
+            "read_file",
+            "read_file",
+            run=_record,
+            is_read_only=True,
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        )
+    )
+    call = ToolCall(
+        id="call-1",
+        name="read_file",
+        arguments={},
+        arguments_error='Unterminated string\n\nReceived arguments:\n{"path": "a',
+    )
+    block, _ = await _run(call, ToolContext(cwd=tmp_path), RuntimeState(), reg)
+    assert block["is_error"] is True
+    assert "Invalid arguments for tool" in block["content"]
+    assert '{"path": "a' in block["content"]
+    assert "missing required property" not in block["content"]
+    assert ran == []
+
+
+async def test_execute_one_tool_call_does_not_validate_an_unknown_tool(tmp_path) -> None:
+    """An unregistered tool keeps its 'unknown tool' result from the registry."""
+    block, _ = await _run(
+        _call("not_registered"), ToolContext(cwd=tmp_path), RuntimeState(), _registry()
+    )
+    assert block["is_error"] is True
+    assert "unknown tool" in block["content"]
+
+
+# ---- truncated (max_tokens) tool calls ---------------------------------------
+
+
+def test_fail_truncated_tool_calls_skips_every_call_without_running_it() -> None:
+    wire, events = _collecting_wire()
+    blocks = fail_truncated_tool_calls(
+        [_call("file_write", file_path="a.txt", content="half"), _call("bash", command="rm x")],
+        wire,
+    )
+    assert len(blocks) == 2
+    for block in blocks:
+        assert block["is_error"] is True
+        assert "output token limit" in block["content"]
+        assert "Re-issue the tool call with complete arguments" in block["content"]
+    # Each call still gets a start/complete pair so the UI shows it as skipped, not pending.
+    assert len([e for e in events if isinstance(e, ToolCallStarted)]) == 2
+    assert [e.outcome for e in events if isinstance(e, ToolCallCompleted)] == ["skipped", "skipped"]
