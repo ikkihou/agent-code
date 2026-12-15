@@ -1,10 +1,11 @@
-"""Headless session controller bridging UI frontends and the agent loop."""
+"""Headless session controller emitting one-way events to drive UI frontends."""
 
 from __future__ import annotations
 
 import asyncio
 import traceback
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,21 +14,74 @@ from .output import OutputChunk, Span, TranscriptItem
 from .runtime import PERMISSION_MODES, QueuedPrompt, RuntimeState
 from .session import Session
 from .slash import SlashContext, SlashRegistry, dispatch_slash
-from .ui.transcript.events import render_user_prompt
-from .ui.transcript.live import LiveArea
-from .ui.transcript.sink import TranscriptSink
 from .wire import Line, PromptEcho, TurnEnded, TurnStarted, Wire, WireEvent
 
 
+@dataclass(frozen=True)
+class WireBatch:
+    """Batch of wire events emitted by the active turn or prompt queue."""
+
+    events: list[WireEvent]
+
+
+@dataclass(frozen=True)
+class SessionNotice:
+    """Formatted output chunk emitted by a local slash command or session guard."""
+
+    chunk: OutputChunk
+
+
+@dataclass(frozen=True)
+class SessionSwitched:
+    """Notification that the active session was hot-reloaded."""
+
+    session: Session
+    replay_items: list[TranscriptItem]
+    notice: OutputChunk
+
+
+@dataclass(frozen=True)
+class SessionPickRequested:
+    """Request for the frontend to open an interactive session picker."""
+
+    cwd: Path
+    current_id: str | None
+
+
+@dataclass(frozen=True)
+class SessionStateChanged:
+    """Notification that runtime state (mode, model, or pending prompt queues) changed."""
+
+
+@dataclass(frozen=True)
+class SessionExitRequested:
+    """Notification that the user requested to exit the session."""
+
+
+SessionEvent = (
+    WireBatch
+    | SessionNotice
+    | SessionSwitched
+    | SessionPickRequested
+    | SessionStateChanged
+    | SessionExitRequested
+)
+
+SessionListener = Callable[[SessionEvent], None]
+
+
 class AgentSession:
-    """UI-agnostic session orchestrator owning the turn queue, slash routing, and transcript state."""
+    """UI-agnostic session orchestrator driving frontends through a one-way event stream.
+
+    Owns the turn job queue, slash command routing, cron prompt polling, and session
+    hot-reloading without holding any UI rendering instances (such as ``TranscriptSink``).
+    """
 
     def __init__(
         self,
         state: RuntimeState,
         run_turn: Callable[[str, Wire], Awaitable[None]],
         make_slash_context: Callable[[], SlashContext] | None = None,
-        initial_output: OutputChunk | str = "",
         initial_transcript: list[TranscriptItem] | None = None,
         on_transcript: Callable[[TranscriptItem], None] | None = None,
         poll_due: Callable[[], list[str]] | None = None,
@@ -57,24 +111,8 @@ class AgentSession:
         self._turn_task: asyncio.Task[None] | None = None
         self._wire_pending = False
 
-        self.transcript = TranscriptSink()
-
-        self.banner: OutputChunk | None = None
-        self._initial_items: list[TranscriptItem] = list(initial_transcript or [])
-        if initial_output:
-            banner = (
-                OutputChunk(initial_output) if isinstance(initial_output, str) else initial_output
-            )
-            self.banner = banner
-            self._initial_items.insert(0, banner)
-
-        # UI listener callbacks attached by the frontend
-        self.on_commit: Callable[[TranscriptItem], None] | None = None
-        self.on_streaming_text: Callable[[str], None] | None = None
-        self.on_ui_refresh: Callable[[], None] | None = None
-        self.on_session_reloaded: Callable[[list[TranscriptItem]], None] | None = None
-        self.on_open_resume_picker: Callable[[], None] | None = None
-        self.on_exit: Callable[[], None] | None = None
+        self._initial_transcript: list[TranscriptItem] = list(initial_transcript or [])
+        self._listeners: list[SessionListener] = []
         self.schedule_wire_drain: Callable[[Callable[[], None]], Any] | None = None
 
     @property
@@ -83,21 +121,45 @@ class AgentSession:
         return self._session
 
     @property
-    def live(self) -> LiveArea:
-        """Return the active LiveArea from the current TranscriptSink."""
-        return self.transcript.live
-
-    @property
     def has_cron(self) -> bool:
         """Return True when a cron polling callback is configured."""
         return self._poll_due is not None
 
-    def take_initial_items(self) -> list[TranscriptItem]:
-        """Drain and return initial banner and replay items without persisting them."""
-        if not self._initial_items:
+    def subscribe(self, listener: SessionListener) -> Callable[[], None]:
+        """Register a one-way event listener and return an unsubscribe callback."""
+        self._listeners.append(listener)
+
+        def _unsubscribe() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return _unsubscribe
+
+    def _emit(self, event: SessionEvent) -> None:
+        """Broadcast ``event`` to all subscribed frontend listeners."""
+        for listener in list(self._listeners):
+            listener(event)
+
+    def emit_wire(self, events: list[WireEvent]) -> None:
+        """Emit a batch of wire events to all subscribers."""
+        if events:
+            self._emit(WireBatch(events))
+
+    def emit_notice(self, chunk: OutputChunk) -> None:
+        """Emit a formatted notice chunk to all subscribers."""
+        self._emit(SessionNotice(chunk))
+
+    def record_transcript(self, item: TranscriptItem) -> None:
+        """Persist a committed transcript item to the active session's sidecar."""
+        if self._on_transcript is not None:
+            self._on_transcript(item)
+
+    def take_initial_transcript(self) -> list[TranscriptItem]:
+        """Drain and return initial resumed transcript items without re-persisting them."""
+        if not self._initial_transcript:
             return []
-        items = list(self._initial_items)
-        self._initial_items.clear()
+        items = list(self._initial_transcript)
+        self._initial_transcript.clear()
         return items
 
     # ---- Turn loop & wire drain ---------------------------------------------
@@ -139,21 +201,21 @@ class AgentSession:
         wire.notify = lambda: self._request_wire_drain(wire)
         try:
             if isinstance(job, QueuedPrompt):
-                self.handle_batch([PromptEcho(job.display), TurnStarted()])
+                self.emit_wire([PromptEcho(job.display), TurnStarted()])
                 prompt_text = job.prompt
             else:
-                self.handle_batch([TurnStarted()])
+                self.emit_wire([TurnStarted()])
                 prompt_text = job
             await self.run_turn(prompt_text, wire)
         except asyncio.CancelledError:
-            self.handle_batch([TurnEnded()])
+            self.emit_wire([TurnEnded()])
             raise
         except Exception as exc:
             detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-            self.handle_batch([Line(f"[error] {exc}\n{detail}")])
+            self.emit_wire([Line(f"[error] {exc}\n{detail}")])
         finally:
             self.flush_wire(wire)
-            self.handle_batch([TurnEnded()])
+            self.emit_wire([TurnEnded()])
             self.busy = False
 
     def _request_wire_drain(self, wire: Wire) -> None:
@@ -167,33 +229,11 @@ class AgentSession:
             self.flush_wire(wire)
 
     def flush_wire(self, wire: Wire) -> None:
-        """Drain all pending wire events and apply them through ``handle_batch``."""
+        """Drain all pending wire events and broadcast them as a ``WireBatch``."""
         self._wire_pending = False
         batch = wire.drain()
         if batch:
-            self.handle_batch(batch)
-
-    def handle_batch(self, batch: list[WireEvent]) -> list[TranscriptItem]:
-        """Fold a wire event batch through TranscriptSink, persist items, and notify the UI."""
-        items = self.transcript.handle_batch(batch)
-        for item in items:
-            self.commit_item(item)
-        if self.on_streaming_text is not None:
-            self.on_streaming_text(self.live.streaming_text())
-        self._notify_ui()
-        return items
-
-    def commit_item(self, item: TranscriptItem) -> None:
-        """Persist ``item`` to the transcript sidecar and notify the attached UI."""
-        if self._on_transcript is not None:
-            self._on_transcript(item)
-        if self.on_commit is not None:
-            self.on_commit(item)
-
-    def _notify_ui(self) -> None:
-        """Trigger a live panel and status bar refresh on the attached UI."""
-        if self.on_ui_refresh is not None:
-            self.on_ui_refresh()
+            self.emit_wire(batch)
 
     # ---- Cron polling -------------------------------------------------------
 
@@ -212,12 +252,12 @@ class AgentSession:
         if text.startswith("/"):
             result = dispatch_slash(text, self.current_slash_context())
             if result.handled and result.message:
-                self.handle_batch([Line(str(result.message))])
+                self.emit_wire([Line(str(result.message))])
             if result.should_query:
-                self.handle_batch([PromptEcho(result.prompt)])
+                self.emit_wire([PromptEcho(result.prompt)])
                 self._job_queue.put_nowait(result.prompt)
             return
-        self.handle_batch([PromptEcho(text)])
+        self.emit_wire([PromptEcho(text)])
         self._job_queue.put_nowait(text)
 
     # ---- User input, steering, and slash routing ----------------------------
@@ -234,9 +274,9 @@ class AgentSession:
         prompt_text = expanded if expanded is not None else text
         if self.busy:
             self.state.enqueue_input(prompt_text, display=text)
-            self._notify_ui()
+            self._emit(SessionStateChanged())
         else:
-            self.commit_item(render_user_prompt(text))
+            self.emit_wire([PromptEcho(text)])
             self._job_queue.put_nowait(prompt_text)
 
     def abort(self) -> None:
@@ -248,14 +288,14 @@ class AgentSession:
         if not self.busy:
             return False
         if self.state.promote_to_steer() > 0:
-            self._notify_ui()
+            self._emit(SessionStateChanged())
             return True
         return False
 
     def cycle_permission_mode(self) -> str:
-        """Cycle to the next permission mode and notify the UI."""
+        """Cycle to the next permission mode and emit a state change event."""
         mode = self.state.cycle_permission_mode()
-        self._notify_ui()
+        self._emit(SessionStateChanged())
         return mode
 
     def current_slash_context(self) -> SlashContext:
@@ -277,55 +317,55 @@ class AgentSession:
         )
 
     def route_slash_command(self, text: str) -> bool:
-        """Execute a slash command locally and commit its output."""
+        """Execute a slash command locally and emit resulting events."""
         cmd_tokens = text[1:].strip().split()
         cmd_name = cmd_tokens[0] if cmd_tokens else ""
         if self.busy and cmd_name in ("resume", "undo"):
-            self.commit_item(OutputChunk(f"Cannot /{cmd_name} while a turn is running.\n"))
+            self.emit_notice(OutputChunk(f"Cannot /{cmd_name} while a turn is running.\n"))
             return True
 
-        result = dispatch_slash(text, self.current_slash_context())
+        ctx = self.current_slash_context()
+        result = dispatch_slash(text, ctx)
         if not result.handled:
             return False
         if result.choose_session:
-            if self.on_open_resume_picker is not None:
-                self.on_open_resume_picker()
+            self._emit(SessionPickRequested(cwd=self.cwd or ctx.cwd, current_id=ctx.session_id))
             return True
         if result.resume_session_id:
             self.switch_session(result.resume_session_id, notice=str(result.message))
             return True
-        self._notify_ui()
+        self._emit(SessionStateChanged())
         if result.message:
             if result.spans:
-                self.commit_item(
+                self.emit_notice(
                     OutputChunk(
                         str(result.message) + "\n",
                         spans=(*result.spans, Span("\n")),
                     )
                 )
             else:
-                self.commit_item(OutputChunk(str(result.message) + "\n"))
+                self.emit_notice(OutputChunk(str(result.message) + "\n"))
         if result.should_query:
             if self.busy:
                 self.state.enqueue_input(result.prompt, display=result.prompt)
-                self._notify_ui()
+                self._emit(SessionStateChanged())
             else:
-                self.commit_item(render_user_prompt(result.prompt))
+                self.emit_wire([PromptEcho(result.prompt)])
                 self._job_queue.put_nowait(result.prompt)
-        if result.should_exit and self.on_exit is not None:
-            self.on_exit()
+        if result.should_exit:
+            self._emit(SessionExitRequested())
         return True
 
     def switch_session(self, session_id: str, *, notice: str = "") -> bool:
-        """Load ``session_id``, update runtime state, and emit replay items for hot-reload."""
+        """Load ``session_id``, update runtime state, and emit ``SessionSwitched``."""
         if self.busy:
-            self.commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
+            self.emit_notice(OutputChunk("Cannot /resume while a turn is running.\n"))
             return False
 
         cwd = self.cwd or self.current_slash_context().cwd
         resolved = Session.resolve(cwd, session_id)
         if resolved is None:
-            self.commit_item(OutputChunk(f"Session not found: {session_id}\n"))
+            self.emit_notice(OutputChunk(f"Session not found: {session_id}\n"))
             return False
 
         saved = resolved.preferences
@@ -355,25 +395,22 @@ class AgentSession:
 
         self._session = resolved
         self._on_transcript = resolved.append_transcript
-        self._initial_items.clear()
-        self.transcript = TranscriptSink()
+        self._initial_transcript.clear()
 
-        replay: list[TranscriptItem] = []
-        if self.banner is not None:
-            replay.append(self.banner)
-        replay.extend(resolved.replay_items())
         if notice:
-            replay.append(OutputChunk(notice + "\n"))
+            notice_chunk = OutputChunk(notice + "\n")
         else:
             message = f"Resumed session {resolved.session_id}"
-            replay.append(
-                OutputChunk(
-                    message + "\n",
-                    spans=(Span(message, "help.description"), Span("\n")),
-                )
+            notice_chunk = OutputChunk(
+                message + "\n",
+                spans=(Span(message, "help.description"), Span("\n")),
             )
 
-        if self.on_session_reloaded is not None:
-            self.on_session_reloaded(replay)
-        self._notify_ui()
+        self._emit(
+            SessionSwitched(
+                session=resolved,
+                replay_items=resolved.replay_items(),
+                notice=notice_chunk,
+            )
+        )
         return True

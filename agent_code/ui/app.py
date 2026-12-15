@@ -1,4 +1,4 @@
-"""Textual REPL application: pure UI layer bound to an AgentSession."""
+"""Textual REPL application: pure UI layer driven by one-way AgentSession events."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from textual.app import App, ComposeResult
@@ -14,7 +15,16 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import OptionList
 
-from ..agent_session import AgentSession
+from ..agent_session import (
+    AgentSession,
+    SessionEvent,
+    SessionExitRequested,
+    SessionNotice,
+    SessionPickRequested,
+    SessionStateChanged,
+    SessionSwitched,
+    WireBatch,
+)
 from ..llm import _ABORT_POLL_S
 from ..output import OutputChunk, TranscriptItem
 from ..runtime import PromptRequest
@@ -30,6 +40,7 @@ from .modals.session_picker import open_resume_picker
 from .theme import AGENT_THEME
 from .transcript.block_log import BlockLog
 from .transcript.live import render_live
+from .transcript.sink import TranscriptSink
 
 
 class AgentApp(App[None]):
@@ -64,23 +75,33 @@ class AgentApp(App[None]):
         ),
     ]
 
-    def __init__(self, agent_session: AgentSession) -> None:
+    def __init__(
+        self,
+        agent_session: AgentSession,
+        initial_output: OutputChunk | str = "",
+    ) -> None:
         super().__init__()
         self.register_theme(AGENT_THEME)
         self.theme = AGENT_THEME.name
 
         self._agent_session = agent_session
         self._paste_cache = PasteCache()
+        self._transcript = TranscriptSink()
+        self._live = self._transcript.live
         self._completion_ctrl: CompletionController | None = None
         self._approval_ctrl: ApprovalController | None = None
         self._clipboard_tasks: set[asyncio.Task[None]] = set()
 
-        self._agent_session.on_commit = self._on_commit_item
-        self._agent_session.on_streaming_text = self._on_streaming_text
-        self._agent_session.on_ui_refresh = self._on_ui_refresh
-        self._agent_session.on_session_reloaded = self._on_session_reloaded
-        self._agent_session.on_open_resume_picker = self._open_resume_picker
-        self._agent_session.on_exit = self.exit
+        self._banner: OutputChunk | None = None
+        self._initial_items: list[TranscriptItem] = self._agent_session.take_initial_transcript()
+        if initial_output:
+            banner = (
+                OutputChunk(initial_output) if isinstance(initial_output, str) else initial_output
+            )
+            self._banner = banner
+            self._initial_items.insert(0, banner)
+
+        self._unsubscribe = self._agent_session.subscribe(self._on_session_event)
 
     @property
     def agent_session(self) -> AgentSession:
@@ -117,7 +138,7 @@ class AgentApp(App[None]):
         )
         self._approval_ctrl = ApprovalController(
             self._agent_session.state,
-            self._agent_session.live,
+            self._live,
             question_line,
             menu,
             on_change=self._on_approval_changed,
@@ -137,76 +158,89 @@ class AgentApp(App[None]):
         if self._agent_session.has_cron:
             self.set_interval(1.0, self._agent_session.poll_cron)
 
-    # ---- Session callbacks & UI refresh -------------------------------------
+    # ---- One-way SessionEvent subscriber & UI refresh -----------------------
+
+    def _on_session_event(self, event: SessionEvent) -> None:
+        """React to one-way events emitted by AgentSession."""
+        if isinstance(event, WireBatch):
+            self._handle_batch(event.events)
+        elif isinstance(event, SessionNotice):
+            self._commit_item(event.chunk)
+            self._sync_status()
+        elif isinstance(event, SessionSwitched):
+            self._on_session_switched(event)
+        elif isinstance(event, SessionPickRequested):
+            self._open_resume_picker(event.cwd, event.current_id)
+        elif isinstance(event, SessionStateChanged):
+            self._refresh_live()
+            self._sync_status()
+        elif isinstance(event, SessionExitRequested):
+            self.exit()
 
     def _handle_batch(self, batch: list[WireEvent]) -> None:
-        """Apply a wire event batch through the backing AgentSession."""
+        """Fold a wire event batch through TranscriptSink and update UI widgets."""
         if not self.is_running:
             return
-        self._agent_session.handle_batch(batch)
+        for item in self._transcript.handle_batch(batch):
+            self._commit_item(item)
+        self.query_one(BlockLog).update_streaming_text(self._live.streaming_text())
+        self._refresh_live()
+        self._sync_status()
 
     def _commit_item(self, item: TranscriptItem) -> None:
-        """Persist ``item`` and mount it into BlockLog via the backing AgentSession."""
-        self._agent_session.commit_item(item)
-
-    def _on_commit_item(self, item: TranscriptItem) -> None:
-        """Mount a committed transcript item into BlockLog."""
+        """Persist ``item`` to the session sidecar and mount it into BlockLog."""
+        self._agent_session.record_transcript(item)
         if not self.is_running:
             return
         self.query_one(BlockLog).append_item(item)
 
-    def _on_streaming_text(self, text: str) -> None:
-        """Update the in-progress streaming paragraph inside BlockLog."""
+    def _on_session_switched(self, event: SessionSwitched) -> None:
+        """Reset UI TranscriptSink and replay the switched session into BlockLog."""
+        self._initial_items.clear()
+        self._transcript = TranscriptSink()
+        self._live = self._transcript.live
+        if self._approval_ctrl is not None:
+            self._approval_ctrl._live = self._live
         if not self.is_running:
             return
-        self.query_one(BlockLog).update_streaming_text(text)
-
-    def _on_ui_refresh(self) -> None:
-        """Refresh the LivePanel and StatusBar after an AgentSession state update."""
+        log = self.query_one(BlockLog)
+        log.clear_blocks()
+        if self._banner is not None:
+            log.append_item(self._banner)
+        for item in event.replay_items:
+            log.append_item(item)
+        log.append_item(event.notice)
         self._refresh_live()
         self._sync_status()
 
-    def _on_session_reloaded(self, items: list[TranscriptItem]) -> None:
-        """Replace the BlockLog contents with replayed items from a switched session."""
-        if not self.is_running:
-            return
-        if self._approval_ctrl is not None:
-            self._approval_ctrl._live = self._agent_session.live
-        log = self.query_one(BlockLog)
-        log.clear_blocks()
-        for item in items:
-            log.append_item(item)
-
     def _replay_initial_items(self) -> None:
         """Mount the startup banner and resumed transcript items without re-persisting them."""
-        items = self._agent_session.take_initial_items()
-        if not items:
+        if not self._initial_items:
             return
         log = self.query_one(BlockLog)
-        for item in items:
+        for item in self._initial_items:
             log.append_item(item)
+        self._initial_items.clear()
 
     def _tick_spinner(self) -> None:
         """Advance the LiveArea spinner frame while a turn is active."""
-        live = self._agent_session.live
-        if live.turn_active:
-            live.spinner_frame += 1
+        if self._live.turn_active:
+            self._live.spinner_frame += 1
             self._refresh_live()
 
     def _refresh_live(self) -> None:
         """Re-render the LivePanel widget."""
         if not self.is_running:
             return
-        live = self._agent_session.live
         queued, steering = self._agent_session.state.pending_prompts_snapshot()
-        live.queued_prompts = queued
-        live.steering_prompts = steering
+        self._live.queued_prompts = queued
+        self._live.steering_prompts = steering
         try:
             live_panel = self.query_one(LivePanel)
         except Exception:
             return
         width = live_panel.content_size.width or max(self.size.width - 4, 1)
-        live_panel.update(render_live(live, max(width, 1), time.monotonic()))
+        live_panel.update(render_live(self._live, max(width, 1), time.monotonic()))
 
     def _sync_status(self) -> None:
         """Sync the PromptInput border class and StatusBar with ``RuntimeState``."""
@@ -285,15 +319,14 @@ class AgentApp(App[None]):
         if answer_chunk is not None:
             self._commit_item(answer_chunk)
 
-    def _open_resume_picker(self) -> None:
+    def _open_resume_picker(self, cwd: Path, current_id: str | None) -> None:
         """Open an interactive OptionList menu to choose and hot-reload a saved session."""
         if self._agent_session.busy:
             self._commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
             return
-        ctx = self._agent_session.current_slash_context()
         open_resume_picker(
-            cwd=self._agent_session.cwd or ctx.cwd,
-            current_id=ctx.session_id,
+            cwd=cwd,
+            current_id=current_id,
             approval_ctrl=self._approval_ctrl,
             log=self.query_one(BlockLog),
             on_commit=self._commit_item,
@@ -415,10 +448,13 @@ def _pbcopy(text: str) -> None:
         pass
 
 
-def run_interactive_shell(agent_session: AgentSession) -> None:
+def run_interactive_shell(
+    agent_session: AgentSession,
+    initial_output: OutputChunk | str = "",
+) -> None:
     """Launch the interactive Textual REPL on its own event loop."""
     os.environ.setdefault("TEXTUAL_DISABLE_KITTY_KEY", "1")
-    app = AgentApp(agent_session)
+    app = AgentApp(agent_session, initial_output=initial_output)
     try:
         app.run(inline=False, inline_no_clear=True)
     finally:

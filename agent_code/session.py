@@ -15,7 +15,14 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
-from .output import OutputChunk, Span, ThinkingItem, ToolCallItem, TranscriptItem
+from .output import (
+    OutputChunk,
+    Span,
+    ThinkingItem,
+    ToolCallItem,
+    TranscriptItem,
+    render_user_prompt,
+)
 
 PREFERENCES_KIND = "session_preferences"
 _PREVIEW_MAX_CHARS = 60
@@ -391,7 +398,6 @@ class Session:
             items = self.transcript_items
             if items:
                 return items
-            from .ui.transcript.events import render_user_prompt
 
             synthesized: list[TranscriptItem] = []
             for msg in self.history:

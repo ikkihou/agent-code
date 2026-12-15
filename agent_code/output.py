@@ -314,3 +314,38 @@ def chunk_to_text(chunk: OutputChunk, width: int | None = None) -> Text:
     for frag_style, piece in fragments:
         text.append(piece, style=frag_style)
     return text
+
+
+def render_user_prompt(text: str) -> OutputChunk:
+    """Format a user prompt as a full-width highlighted OutputChunk.
+
+    A blank echo-styled row pads the block above and below so the prompt reads as a
+    distinct card against agent output, which never carries a background.
+    """
+    normalized = text.rstrip()
+    if not normalized.strip():
+        return OutputChunk("")
+    lines = normalized.splitlines()
+
+    rows: list[tuple[str, tuple[Span, ...]]] = [(" ", (Span(" ", "prompt.echo"),))]
+    for index, line in enumerate(lines):
+        if index == 0:
+            rows.append(
+                (
+                    f" ❯ {line}",
+                    (Span(" ❯ ", "prompt.echo.mark"), Span(line, "prompt.echo")),
+                )
+            )
+        else:
+            continuation = f"   {line}"
+            rows.append((continuation, (Span(continuation, "prompt.echo"),)))
+    rows.append((" ", (Span(" ", "prompt.echo"),)))
+
+    spans: list[Span] = []
+    for index, (_, row_spans) in enumerate(rows):
+        if index:
+            spans.append(Span("\n"))
+        spans.extend(row_spans)
+    spans.append(Span("\n"))
+    body = "\n".join(row for row, _ in rows) + "\n"
+    return OutputChunk(body, spans=tuple(spans), full_width=True)

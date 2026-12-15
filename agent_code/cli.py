@@ -416,7 +416,6 @@ def main_command(
         state,
         run_turn,
         make_slash_context,
-        initial_output,
         initial_transcript=active_session.replay_items(),
         on_transcript=lambda item: active_session.append_transcript(item),
         poll_due=scheduler.poll_due,
@@ -425,7 +424,7 @@ def main_command(
         session=active_session,
         on_session_changed=on_session_changed,
     )
-    run_interactive_shell(agent_session)
+    run_interactive_shell(agent_session, initial_output=initial_output)
 
 
 def _ensure_utf8_stdio() -> None:

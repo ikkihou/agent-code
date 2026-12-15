@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from ...approval import diff_line_role, render_diff
-from ...output import OutputChunk, Span
+from ...output import OutputChunk, Span, render_user_prompt
 from ...wire import (
     CommandPreview,
     ContextCompacted,
@@ -160,38 +160,3 @@ def event_to_chunks(event: WireEvent) -> list[OutputChunk]:
             )
         ]
     return []
-
-
-def render_user_prompt(text: str) -> OutputChunk:
-    """Format a user prompt as a full-width highlighted OutputChunk.
-
-    A blank echo-styled row pads the block above and below so the prompt reads as a
-    distinct card against agent output, which never carries a background.
-    """
-    normalized = text.rstrip()
-    if not normalized.strip():
-        return OutputChunk("")
-    lines = normalized.splitlines()
-
-    rows: list[tuple[str, tuple[Span, ...]]] = [(" ", (Span(" ", "prompt.echo"),))]
-    for index, line in enumerate(lines):
-        if index == 0:
-            rows.append(
-                (
-                    f" ❯ {line}",
-                    (Span(" ❯ ", "prompt.echo.mark"), Span(line, "prompt.echo")),
-                )
-            )
-        else:
-            continuation = f"   {line}"
-            rows.append((continuation, (Span(continuation, "prompt.echo"),)))
-    rows.append((" ", (Span(" ", "prompt.echo"),)))
-
-    spans: list[Span] = []
-    for index, (_, row_spans) in enumerate(rows):
-        if index:
-            spans.append(Span("\n"))
-        spans.extend(row_spans)
-    spans.append(Span("\n"))
-    body = "\n".join(row for row, _ in rows) + "\n"
-    return OutputChunk(body, spans=tuple(spans), full_width=True)

@@ -1,4 +1,4 @@
-"""Product agent composition layer: provider, session, compaction, system prompt, and policy hooks."""
+"""Stateful Agent state machine composing product policy over the stateless core loop."""
 
 from __future__ import annotations
 
@@ -248,129 +248,154 @@ def _tool_calls_signature(tool_calls: list[ToolCall]) -> tuple[tuple[str, str], 
     return tuple((call.name, _canonical_tool_args(call.arguments)) for call in tool_calls)
 
 
-async def run_agent(
-    prompt: str,
-    provider: ModelProvider,
-    tools: ToolRegistry,
-    state: RuntimeState,
-    max_steps: int | None = None,
-    cwd: Path | None = None,
-    session: Session | None = None,
-    system_prompt: str | None = None,
-    wire: Wire | None = None,
-    budget: ContextBudget | None = None,
-) -> AgentResult:
-    """Assemble product hooks and run the core agent loop for a single user prompt."""
-    resolved_cwd = cwd or Path.cwd()
-    if budget is None:
-        budget = state.context_budget or ContextBudget(resolve_window(state.provider))
-    state.context_budget = budget
+class Agent:
+    """Stateful agent state machine responsible for product policy outside ``run_agent_loop``.
 
-    ctx = ToolContext(
-        cwd=resolved_cwd,
-        skip_policy=SkipPolicy.default(gitignore=load_gitignore(resolved_cwd)),
-        state=state,
-    )
-    prior_history = list(session.history) if session and session.history else []
-    initial_user_msg = dict(user_message(prompt))
-    if session is not None:
-        session.append_messages([initial_user_msg])
-    budget.reset(estimate_messages_tokens([*prior_history, initial_user_msg]))
+    Owns conversation history, context compaction, token budget tracking, tool confirmation
+    and post-tool hooks, repeat tool-call circuit breaking, plan-mode approval, auto-continuation,
+    mid-turn steering, and Wire event translation.
+    """
 
-    active_wire = wire if wire is not None else Wire()
-    trace: list[str] = []
-    continuation_count = 0
-    step_limit = max_steps if max_steps is not None and max_steps > 0 else None
-    last_tool_signature: tuple[tuple[str, str], ...] | None = None
-    repeat_tool_count = 0
-    interrupted = False
-    completed_normally = False
-    stopped_by_repeat = False
-    final_answer = ""
-    requests_made = 0
-    initial_prompt_emitted = False
-    started_tool_args: dict[str, dict[str, Any]] = {}
+    def __init__(
+        self,
+        provider: ModelProvider,
+        tools: ToolRegistry,
+        state: RuntimeState,
+        *,
+        max_steps: int | None = None,
+        cwd: Path | None = None,
+        session: Session | None = None,
+        system_prompt: str | None = None,
+        wire: Wire | None = None,
+        budget: ContextBudget | None = None,
+    ) -> None:
+        self.provider = provider
+        self.tools = tools
+        self.state = state
+        self.cwd = cwd or Path.cwd()
+        self.session = session
+        self.system_prompt = system_prompt
+        self.wire = wire if wire is not None else Wire()
+        self.step_limit = max_steps if max_steps is not None and max_steps > 0 else None
 
-    before_tool_call, after_tool_call = make_product_tool_hooks(
-        ctx, state, tools, active_wire
-    )
+        if budget is None:
+            budget = state.context_budget or ContextBudget(resolve_window(state.provider))
+        self.budget = budget
+        self.state.context_budget = budget
 
-    def prepare_request(
+        self.tool_context = ToolContext(
+            cwd=self.cwd,
+            skip_policy=SkipPolicy.default(gitignore=load_gitignore(self.cwd)),
+            state=self.state,
+        )
+        self.messages: list[dict[str, Any]] = (
+            list(session.history) if session and session.history else []
+        )
+
+        # Per-run state machine registers
+        self.trace: list[str] = []
+        self.continuation_count = 0
+        self.last_tool_signature: tuple[tuple[str, str], ...] | None = None
+        self.repeat_tool_count = 0
+        self.interrupted = False
+        self.completed_normally = False
+        self.stopped_by_repeat = False
+        self.final_answer = ""
+        self.requests_made = 0
+        self._initial_prompt_emitted = False
+        self._started_tool_args: dict[str, dict[str, Any]] = {}
+
+    def _reset_run_state(self) -> None:
+        """Reset per-run state machine registers before starting a new turn."""
+        self.trace = []
+        self.continuation_count = 0
+        self.last_tool_signature = None
+        self.repeat_tool_count = 0
+        self.interrupted = False
+        self.completed_normally = False
+        self.stopped_by_repeat = False
+        self.final_answer = ""
+        self.requests_made = 0
+        self._initial_prompt_emitted = False
+        self._started_tool_args = {}
+
+    def _prepare_request(
+        self,
         req: PrepareRequestContext,
         _signal: CancellationSignal | None = None,
     ) -> AgentRequestUpdate:
-        nonlocal requests_made
-        requests_made += 1
+        """Compact history to budget immediately before each model request."""
+        self.requests_made += 1
         compacted = _maybe_compact_history(
             req.context.messages,
-            budget,
-            active_wire,
-            trace,
+            self.budget,
+            self.wire,
+            self.trace,
         )
         return AgentRequestUpdate(
             context=replace(req.context, messages=compacted),
         )
 
-    def on_truncated_tool_calls(calls: list[ToolCall]) -> None:
+    def _on_truncated_tool_calls(self, calls: list[ToolCall]) -> None:
+        """Emit a warning when tool calls are refused due to output token truncation."""
         _emit_line(
             f"max_tokens reached — refusing {len(calls)} "
             "possibly truncated tool call(s)",
-            active_wire,
-            trace,
+            self.wire,
+            self.trace,
         )
 
-    def get_steering_messages() -> list[dict[str, Any]]:
-        nonlocal continuation_count, last_tool_signature, repeat_tool_count
-        if state.abort_event.is_set():
+    def _get_steering_messages(self) -> list[dict[str, Any]]:
+        """Drain promoted steering prompts, reset loop counters, and emit prompt echoes."""
+        if self.state.abort_event.is_set():
             return []
-        steered = state.drain_steer()
+        steered = self.state.drain_steer()
         if not steered:
             return []
-        continuation_count = 0
-        last_tool_signature = None
-        repeat_tool_count = 0
+        self.continuation_count = 0
+        self.last_tool_signature = None
+        self.repeat_tool_count = 0
         steer_prompts: list[str] = []
         for item in steered:
-            trace.append(f"steer: {item.prompt}")
-            active_wire.send(PromptEcho(item.display))
+            self.trace.append(f"steer: {item.prompt}")
+            self.wire.send(PromptEcho(item.display))
             steer_prompts.append(item.prompt)
         return [dict(user_message("\n\n".join(steer_prompts)))]
 
-    async def finish_turn(
+    async def _finish_turn(
+        self,
         turn: AgentTurnContext,
         signal: CancellationSignal | None = None,
     ) -> AgentTurnDecision | None:
-        nonlocal continuation_count, last_tool_signature, repeat_tool_count
-        nonlocal interrupted, completed_normally, stopped_by_repeat, final_answer
-
+        """Evaluate turn outcome: token budget, repeat-tool circuit breaker, plan mode, and continuation."""
         if turn.aborted or (signal is not None and signal.is_set()):
-            interrupted = True
+            self.interrupted = True
             return AgentTurnDecision(action="end")
 
         response = turn.response
         if response is not None:
-            budget.observe(response.usage)
+            self.budget.observe(response.usage)
             if response.usage is None:
-                budget.add_estimate(estimate_message_tokens(turn.message))
+                self.budget.add_estimate(estimate_message_tokens(turn.message))
         for tr in turn.tool_results:
-            budget.add_estimate(estimate_message_tokens(tr))
+            self.budget.add_estimate(estimate_message_tokens(tr))
 
         tool_calls = list(response.tool_calls) if response and response.tool_calls else []
         if tool_calls or turn.tool_results:
             current_sig = _tool_calls_signature(tool_calls)
-            if current_sig == last_tool_signature:
-                repeat_tool_count += 1
+            if current_sig == self.last_tool_signature:
+                self.repeat_tool_count += 1
             else:
-                last_tool_signature = current_sig
-                repeat_tool_count = 1
+                self.last_tool_signature = current_sig
+                self.repeat_tool_count = 1
 
-            if repeat_tool_count == _REPEAT_TOOL_WARN_THRESHOLD:
+            if self.repeat_tool_count == _REPEAT_TOOL_WARN_THRESHOLD:
                 warn_msg = dict(
                     custom_message(
                         "repeat_tool_warning",
                         (
                             "[system reminder] You have invoked the exact same tool call "
-                            f"{repeat_tool_count} times in a row. Do not repeat the same call again; "
+                            f"{self.repeat_tool_count} times in a row. Do not repeat the same call again; "
                             "try a different approach or provide your final answer."
                         ),
                         display=False,
@@ -378,14 +403,14 @@ async def run_agent(
                 )
                 return AgentTurnDecision(action="continue", messages=[warn_msg])
 
-            if repeat_tool_count >= _REPEAT_TOOL_STOP_THRESHOLD:
-                final_answer = (
+            if self.repeat_tool_count >= _REPEAT_TOOL_STOP_THRESHOLD:
+                self.final_answer = (
                     "Agent stopped after repeating the identical tool call "
-                    f"{repeat_tool_count} times in a row."
+                    f"{self.repeat_tool_count} times in a row."
                 )
-                stopped_by_repeat = True
-                stop_msg: dict[str, Any] = {"role": "assistant", "content": final_answer}
-                _emit_line(f"final: {final_answer}", active_wire, trace)
+                self.stopped_by_repeat = True
+                stop_msg: dict[str, Any] = {"role": "assistant", "content": self.final_answer}
+                _emit_line(f"final: {self.final_answer}", self.wire, self.trace)
                 return AgentTurnDecision(action="end", messages=[stop_msg])
 
             return None
@@ -397,15 +422,15 @@ async def run_agent(
             or ""
         )
 
-        if not state.steer_queue.empty():
+        if not self.state.steer_queue.empty():
             if not turn.streamed_parts and final.strip():
-                active_wire.send(TextDelta(text=final))
+                self.wire.send(TextDelta(text=final))
             return None
 
-        if state.permission_mode == "plan" and final.strip():
-            approved = await approve_plan(state, final)
-            if state.abort_event.is_set():
-                interrupted = True
+        if self.state.permission_mode == "plan" and final.strip():
+            approved = await approve_plan(self.state, final)
+            if self.state.abort_event.is_set():
+                self.interrupted = True
                 return AgentTurnDecision(action="end")
             feedback = (
                 "Plan approved. Implement it now."
@@ -420,44 +445,44 @@ async def run_agent(
         continuation = await _find_continuation_prompt(
             response,
             final,
-            continuation_count,
-            ctx.cwd,
-            signal=state.abort_event,
+            self.continuation_count,
+            self.tool_context.cwd,
+            signal=self.state.abort_event,
         )
-        if state.abort_event.is_set():
-            interrupted = True
+        if self.state.abort_event.is_set():
+            self.interrupted = True
             return AgentTurnDecision(action="end")
         if continuation is not None:
             reason, continue_prompt = continuation
-            continuation_count += 1
-            _emit_line(f"continue: {reason}", active_wire, trace)
+            self.continuation_count += 1
+            _emit_line(f"continue: {reason}", self.wire, self.trace)
             return AgentTurnDecision(
                 action="continue",
                 messages=[dict(user_message(continue_prompt))],
             )
 
-        final_answer = final
-        completed_normally = True
+        self.final_answer = final
+        self.completed_normally = True
         if turn.streamed_parts:
-            trace.append(f"final: {final}")
+            self.trace.append(f"final: {final}")
         else:
             _emit_line(
                 f"final: {final}" if final.strip() else "final: (empty response)",
-                active_wire,
-                trace,
+                self.wire,
+                self.trace,
             )
         return None
 
-    async def on_event(event: AgentEvent) -> None:
-        nonlocal initial_prompt_emitted
+    async def _on_event(self, event: AgentEvent) -> None:
+        """Translate core loop events into Wire notifications, post-tool hooks, and session writes."""
         if isinstance(event, MessageUpdate):
             if event.delta_type == "text_delta" and event.delta:
-                active_wire.send(TextDelta(text=event.delta))
+                self.wire.send(TextDelta(text=event.delta))
             elif event.delta_type == "thinking_delta" and event.delta:
-                active_wire.send(ThinkingDelta(text=event.delta, at=time.monotonic()))
+                self.wire.send(ThinkingDelta(text=event.delta, at=time.monotonic()))
         elif isinstance(event, ToolExecutionStart):
-            started_tool_args[event.tool_call_id] = event.args
-            active_wire.send(
+            self._started_tool_args[event.tool_call_id] = event.args
+            self.wire.send(
                 ToolCallStarted(
                     call_id=event.tool_call_id,
                     name=event.tool_name,
@@ -466,14 +491,14 @@ async def run_agent(
                 )
             )
         elif isinstance(event, ToolExecutionEnd):
-            call_args = started_tool_args.pop(event.tool_call_id, {})
+            call_args = self._started_tool_args.pop(event.tool_call_id, {})
             result_obj = event.result
             result_text = (
                 result_obj.content
                 if isinstance(result_obj, ToolResult)
                 else str(result_obj)
             )
-            active_wire.send(
+            self.wire.send(
                 ToolCallCompleted(
                     call_id=event.tool_call_id,
                     name=event.tool_name,
@@ -486,67 +511,111 @@ async def run_agent(
                 ToolCall(id=event.tool_call_id, name=event.tool_name, arguments=call_args),
                 result_text,
                 event.is_error,
-                ctx,
-                state,
-                active_wire,
+                self.tool_context,
+                self.state,
+                self.wire,
             )
         elif isinstance(event, MessageEnd):
-            if not initial_prompt_emitted:
-                initial_prompt_emitted = True
+            if not self._initial_prompt_emitted:
+                self._initial_prompt_emitted = True
                 return
             msg = event.message
             if msg.get("role") not in ("assistant", "tool_result"):
-                budget.add_estimate(estimate_message_tokens(msg))
-            if session is not None:
+                self.budget.add_estimate(estimate_message_tokens(msg))
+            if self.session is not None:
                 persisted = convert_to_llm([msg])
                 if persisted:
-                    session.append_messages(persisted)
+                    self.session.append_messages(persisted)
 
-    agent_context = AgentContext(
-        messages=prior_history,
+    async def run(self, prompt: str) -> AgentResult:
+        """Execute a user prompt turn through the state machine and stateless ``run_agent_loop``."""
+        self._reset_run_state()
+        prior_history = (
+            list(self.session.history)
+            if self.session and self.session.history
+            else list(self.messages)
+        )
+        initial_user_msg = dict(user_message(prompt))
+        if self.session is not None:
+            self.session.append_messages([initial_user_msg])
+        self.budget.reset(estimate_messages_tokens([*prior_history, initial_user_msg]))
+
+        before_tool_call, after_tool_call = make_product_tool_hooks(
+            self.tool_context, self.state, self.tools, self.wire
+        )
+
+        agent_context = AgentContext(
+            messages=prior_history,
+            tools=self.tools,
+            system_prompt=self.system_prompt,
+        )
+        loop_config = AgentLoopConfig(
+            model=self.state.model,
+            provider=self.state.provider,
+            max_steps=self.step_limit,
+            tool_execution="parallel",
+            tool_context=self.tool_context,
+            convert_to_llm=convert_to_llm,
+            prepare_request=self._prepare_request,
+            finish_turn=self._finish_turn,
+            before_tool_call=before_tool_call,
+            after_tool_call=after_tool_call,
+            get_steering_messages=self._get_steering_messages,
+            on_truncated_tool_calls=self._on_truncated_tool_calls,
+        )
+
+        await run_agent_loop(
+            [initial_user_msg],
+            agent_context,
+            loop_config,
+            emit=self._on_event,
+            signal=self.state.abort_event,
+            stream_fn=lambda msgs, tls, sys_prompt, sig: _provider_stream_fn(
+                self.provider, msgs, tls, sys_prompt, sig
+            ),
+        )
+
+        self.messages = agent_context.messages
+        if self.interrupted or self.state.abort_event.is_set():
+            return _interrupted_result(self.messages, self.wire, self.trace)
+
+        if self.completed_normally or self.stopped_by_repeat:
+            return AgentResult(final=self.final_answer, trace=self.trace, messages=self.messages)
+
+        if self.requests_made == 0:
+            final = f"Agent reached max steps ({self.step_limit}) without making a request."
+        else:
+            final = f"Agent reached max steps ({self.step_limit}) without finishing."
+            stop_msg = {"role": "assistant", "content": final}
+            self.messages.append(stop_msg)
+            if self.session is not None:
+                self.session.append_messages([stop_msg])
+        _emit_line(f"final: {final}", self.wire, self.trace)
+        return AgentResult(final=final, trace=self.trace, messages=self.messages)
+
+
+async def run_agent(
+    prompt: str,
+    provider: ModelProvider,
+    tools: ToolRegistry,
+    state: RuntimeState,
+    max_steps: int | None = None,
+    cwd: Path | None = None,
+    session: Session | None = None,
+    system_prompt: str | None = None,
+    wire: Wire | None = None,
+    budget: ContextBudget | None = None,
+) -> AgentResult:
+    """Instantiate an ``Agent`` state machine and run a single user prompt turn."""
+    agent = Agent(
+        provider=provider,
         tools=tools,
+        state=state,
+        max_steps=max_steps,
+        cwd=cwd,
+        session=session,
         system_prompt=system_prompt,
+        wire=wire,
+        budget=budget,
     )
-    loop_config = AgentLoopConfig(
-        model=state.model,
-        provider=state.provider,
-        max_steps=step_limit,
-        tool_execution="parallel",
-        tool_context=ctx,
-        convert_to_llm=convert_to_llm,
-        prepare_request=prepare_request,
-        finish_turn=finish_turn,
-        before_tool_call=before_tool_call,
-        after_tool_call=after_tool_call,
-        get_steering_messages=get_steering_messages,
-        on_truncated_tool_calls=on_truncated_tool_calls,
-    )
-
-    await run_agent_loop(
-        [initial_user_msg],
-        agent_context,
-        loop_config,
-        emit=on_event,
-        signal=state.abort_event,
-        stream_fn=lambda msgs, tls, sys_prompt, sig: _provider_stream_fn(
-            provider, msgs, tls, sys_prompt, sig
-        ),
-    )
-
-    messages = agent_context.messages
-    if interrupted or state.abort_event.is_set():
-        return _interrupted_result(messages, active_wire, trace)
-
-    if completed_normally or stopped_by_repeat:
-        return AgentResult(final=final_answer, trace=trace, messages=messages)
-
-    if requests_made == 0:
-        final = f"Agent reached max steps ({step_limit}) without making a request."
-    else:
-        final = f"Agent reached max steps ({step_limit}) without finishing."
-        stop_msg = {"role": "assistant", "content": final}
-        messages.append(stop_msg)
-        if session is not None:
-            session.append_messages([stop_msg])
-    _emit_line(f"final: {final}", active_wire, trace)
-    return AgentResult(final=final, trace=trace, messages=messages)
+    return await agent.run(prompt)

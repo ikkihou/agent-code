@@ -214,15 +214,16 @@ def test_ui_is_split_into_subpackages() -> None:
 
 
 def test_three_layer_ui_session_loop_decoupling() -> None:
-    """Enforce one-way layering across UI (AgentApp) -> AgentSession -> AgentLoop."""
+    """Enforce one-way layering across UI (AgentApp) -> AgentSession -> Agent -> AgentLoop."""
     import inspect
 
+    from agent_code.agent import Agent
     from agent_code.ui.app import AgentApp
 
-    # 1. AgentApp only accepts an AgentSession in __init__ and delegates slash/turn logic.
+    # 1. AgentApp accepts AgentSession (+ optional initial_output banner) and delegates slash/turn logic.
     sig = inspect.signature(AgentApp.__init__)
     params = [name for name in sig.parameters if name != "self"]
-    assert params == ["agent_session"]
+    assert params == ["agent_session", "initial_output"]
 
     app_imports = _resolved_imports(PACKAGE_ROOT / "ui" / "app.py")
     assert "agent_code.agent_session" in app_imports
@@ -230,27 +231,21 @@ def test_three_layer_ui_session_loop_decoupling() -> None:
     assert "agent_code.agent" not in app_imports
     assert "agent_code.context" not in app_imports
 
-    # 2. AgentSession is headless: never imports Textual or widget/modal UI modules.
-    session_imports = _resolved_imports(PACKAGE_ROOT / "agent_session.py")
-    assert not any(
-        name == "textual" or name.startswith("textual.") for name in session_imports
-    )
-    forbidden_ui_prefixes = (
-        "agent_code.ui.app",
-        "agent_code.ui.chrome",
-        "agent_code.ui.input",
-        "agent_code.ui.modals",
-        "agent_code.ui.theme",
-        "agent_code.ui.transcript.block_log",
-        "agent_code.ui.transcript.blocks",
-    )
-    assert not any(
-        any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden_ui_prefixes)
-        for name in session_imports
-    )
+    # 2. AgentSession and Session are completely headless: zero Textual or agent_code.ui imports.
+    for filename in ("agent_session.py", "session.py"):
+        imports = _resolved_imports(PACKAGE_ROOT / filename)
+        assert not any(
+            name == "textual" or name.startswith("textual.") for name in imports
+        ), filename
+        assert not any(
+            name == "agent_code.ui" or name.startswith("agent_code.ui.") for name in imports
+        ), filename
 
-    # 3. AgentLoop (agent.py) never imports AgentSession or UI modules.
+    # 3. Agent state machine (agent.py) wraps stateless core.loop and never imports AgentSession or UI.
+    assert inspect.isclass(Agent)
+    assert callable(getattr(Agent, "run", None))
     agent_imports = _resolved_imports(PACKAGE_ROOT / "agent.py")
+    assert "agent_code.core.loop" in agent_imports
     assert "agent_code.agent_session" not in agent_imports
     assert not any(name.startswith("agent_code.ui") for name in agent_imports)
 

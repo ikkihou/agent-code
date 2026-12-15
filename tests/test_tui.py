@@ -174,13 +174,12 @@ def _make_app(
         state,
         run_turn=_noop_turn,
         make_slash_context=make_ctx,
-        initial_output=initial_output,
         initial_transcript=initial_transcript,
         on_transcript=on_transcript,
         slash_registry=registry,
         cwd=tmp_path,
     )
-    return AgentApp(agent_session)
+    return AgentApp(agent_session, initial_output=initial_output)
 
 
 def _log_text(app: AgentApp) -> str:
@@ -1106,7 +1105,7 @@ def test_pending_choice_prompt_supports_arrow_navigation_and_enter(tmp_path: Pat
             await pilot.pause()
             menu = app.query_one("#completion", OptionList)
             assert menu.display is True
-            assert app.agent_session.live.pending_preview == []
+            assert app._live.pending_preview == []
 
             await pilot.press("down")
             await pilot.press("enter")
@@ -1897,8 +1896,14 @@ def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path:
 
 
 def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path: Path) -> None:
-    """AgentSession operates completely without Textual: executes turns, routes slash
-    commands, polls cron prompts, and switches sessions while firing UI hooks."""
+    """AgentSession operates completely without Textual or TranscriptSink: it emits one-way
+    SessionEvents (WireBatch, SessionSwitched, SessionExitRequested) to subscribed listeners."""
+    from agent_code.agent_session import (
+        SessionEvent,
+        SessionExitRequested,
+        SessionSwitched,
+        WireBatch,
+    )
     from agent_code.session import Session
     from agent_code.wire import Wire
 
@@ -1906,9 +1911,7 @@ def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path:
     saved.save_preferences(permission_mode="plan", model="custom-m")
     saved.append_transcript(OutputChunk("saved line\n"))
 
-    committed: list[TranscriptItem] = []
-    reloaded: list[list[TranscriptItem]] = []
-    exited: list[bool] = []
+    received_events: list[SessionEvent] = []
     due_prompts = ["cron hello"]
 
     async def fake_turn(prompt: str, wire: Wire) -> None:
@@ -1918,17 +1921,17 @@ def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path:
     agent_session = AgentSession(
         state,
         run_turn=fake_turn,
-        initial_output="BANNER\n",
+        initial_transcript=[OutputChunk("initial item\n")],
         poll_due=lambda: [due_prompts.pop(0)] if due_prompts else [],
         slash_registry=default_slash_registry(),
         cwd=tmp_path,
     )
-    agent_session.on_commit = committed.append
-    agent_session.on_session_reloaded = reloaded.append
-    agent_session.on_exit = lambda: exited.append(True)
+    assert not hasattr(agent_session, "transcript")
+    assert not hasattr(agent_session, "live")
+    unsubscribe = agent_session.subscribe(received_events.append)
 
-    assert [type(i).__name__ for i in agent_session.take_initial_items()] == ["OutputChunk"]
-    assert agent_session.take_initial_items() == []
+    assert agent_session.take_initial_transcript() == [OutputChunk("initial item\n")]
+    assert agent_session.take_initial_transcript() == []
 
     async def run() -> None:
         agent_session.start()
@@ -1937,30 +1940,45 @@ def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path:
             agent_session.poll_cron()
             for _ in range(30):
                 await asyncio.sleep(0.01)
+                wire_events = [
+                    e
+                    for batch in received_events
+                    if isinstance(batch, WireBatch)
+                    for e in batch.events
+                ]
                 if any(
-                    isinstance(i, OutputChunk) and "reply:cron hello" in i.text
-                    for i in committed
+                    isinstance(e, TextDelta) and "reply:cron hello" in e.text
+                    for e in wire_events
                 ):
                     break
 
-            texts = [i.text for i in committed if isinstance(i, OutputChunk)]
-            assert any("reply:first turn" in t for t in texts)
-            assert any("reply:cron hello" in t for t in texts)
+            wire_events = [
+                e
+                for batch in received_events
+                if isinstance(batch, WireBatch)
+                for e in batch.events
+            ]
+            deltas = [e.text for e in wire_events if isinstance(e, TextDelta)]
+            assert any("reply:first turn" in t for t in deltas)
+            assert any("reply:cron hello" in t for t in deltas)
 
-            # Slash commands and session switch work headlessly
+            # Slash commands and session switch emit one-way SessionSwitched event
             agent_session.submit_text(f"/resume {saved.session_id}")
             assert agent_session.session is not None
             assert agent_session.session.session_id == saved.session_id
             assert state.permission_mode == "plan"
             assert state.model == "custom-m"
-            assert len(reloaded) == 1
+            switched = [e for e in received_events if isinstance(e, SessionSwitched)]
+            assert len(switched) == 1
             assert any(
-                isinstance(i, OutputChunk) and "saved line" in i.text for i in reloaded[0]
+                isinstance(i, OutputChunk) and "saved line" in i.text
+                for i in switched[0].replay_items
             )
 
             agent_session.submit_text("/exit")
-            assert exited == [True]
+            assert any(isinstance(e, SessionExitRequested) for e in received_events)
         finally:
+            unsubscribe()
             agent_session.stop()
 
     asyncio.run(run())

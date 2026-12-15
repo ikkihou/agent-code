@@ -1001,3 +1001,46 @@ async def test_core_loop_emits_lifecycle_events_and_applies_hooks() -> None:
     )
     assert end_calls == 1
     assert queues.has_queued_messages()
+
+
+async def test_agent_state_machine_retains_history_and_resets_turn_registers(
+    tmp_path: Path,
+) -> None:
+    """The Agent state machine retains messages across turns and resets per-run registers."""
+    from agent_code.agent import Agent
+
+    seen_requests: list[list[dict[str, Any]]] = []
+
+    class _RecordingProvider:
+        async def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            seen_requests.append([dict(m) for m in messages])
+            reply = f"reply-{len(seen_requests)}"
+            yield ModelStreamEvent(type="text_delta", text=reply)
+            yield ModelStreamEvent(type="completed", response=ModelResponse(text=reply))
+
+    state = RuntimeState(provider="mock", model="mock-1")
+    agent = Agent(
+        provider=_RecordingProvider(),
+        tools=_test_tools(),
+        state=state,
+        cwd=tmp_path,
+    )
+
+    res1 = await agent.run("first question")
+    assert res1.final == "reply-1"
+    assert agent.requests_made == 1
+    assert len(agent.messages) == 2
+
+    res2 = await agent.run("second question")
+    assert res2.final == "reply-2"
+    # Per-run register was reset before turn 2, while conversation history accumulated
+    assert agent.requests_made == 1
+    assert len(agent.messages) == 4
+    assert [m["role"] for m in seen_requests[1]] == ["user", "assistant", "user"]
