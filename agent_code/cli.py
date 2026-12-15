@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from .agent import build_system_prompt, run_agent
+from .agent_session import AgentSession
 from .approval import render_diff
 from .context import ContextBudget, estimate_messages_tokens, resolve_window
 from .llm import create_provider
@@ -411,7 +412,7 @@ def main_command(
     initial_output = build_banner(
         resolved_cwd, resolved_provider, resolved_model, base_url, gutter=BLOCK_GUTTER
     )
-    run_interactive_shell(
+    agent_session = AgentSession(
         state,
         run_turn,
         make_slash_context,
@@ -424,6 +425,7 @@ def main_command(
         session=active_session,
         on_session_changed=on_session_changed,
     )
+    run_interactive_shell(agent_session)
 
 
 def _ensure_utf8_stdio() -> None:

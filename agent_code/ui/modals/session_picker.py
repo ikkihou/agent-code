@@ -1,16 +1,13 @@
-"""Session resume picker modal and hot-reload logic for the Textual REPL."""
+"""Session resume picker modal for the Textual REPL."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
 
-from ...context import estimate_messages_tokens
 from ...output import OutputChunk, Span
-from ...runtime import PERMISSION_MODES, RuntimeState
 from ...session import Session, format_session_label, list_sessions
 from ..transcript.block_log import BlockLog
-from ..transcript.sink import TranscriptSink
 from .approval import ApprovalController
 
 
@@ -68,68 +65,3 @@ def open_resume_picker(
         },
         on_resolve=_on_pick,
     )
-
-
-def switch_session(
-    *,
-    cwd: Path,
-    session_id: str,
-    state: RuntimeState,
-    log: BlockLog,
-    banner: OutputChunk | None,
-    approval_ctrl: ApprovalController | None,
-    on_commit: Callable[[OutputChunk], None],
-    on_session_changed: Callable[[Session], None] | None,
-    notice: str = "",
-) -> tuple[Session, TranscriptSink] | None:
-    """Load ``session_id``, sync runtime state and preferences, and replay history into ``log``."""
-    session = Session.resolve(cwd, session_id)
-    if session is None:
-        on_commit(OutputChunk(f"Session not found: {session_id}\n"))
-        return None
-
-    saved = session.preferences
-    if saved is not None:
-        mode = saved.get("permission_mode")
-        if mode in PERMISSION_MODES:
-            state.permission_mode = mode
-        model = saved.get("model")
-        if model:
-            state.model = model
-
-    state.on_preferences_changed = lambda: session.save_preferences(
-        permission_mode=state.permission_mode,
-        model=state.model,
-    )
-    session.save_preferences(
-        permission_mode=state.permission_mode,
-        model=state.model,
-    )
-
-    if state.context_budget is not None:
-        state.context_budget.reset_all(estimate_messages_tokens(session.history))
-
-    state.clear_todos()
-    if on_session_changed is not None:
-        on_session_changed(session)
-
-    transcript = TranscriptSink()
-    if approval_ctrl is not None:
-        approval_ctrl._live = transcript.live
-
-    log.clear_blocks()
-    if banner is not None:
-        log.append_item(banner)
-    for item in session.replay_items():
-        log.append_item(item)
-    if notice:
-        log.append_item(OutputChunk(notice + "\n"))
-    else:
-        message = f"Resumed session {session.session_id}"
-        log.append_item(
-            OutputChunk(
-                message + "\n",
-                spans=(Span(message, "help.description"), Span("\n")),
-            )
-        )
-    return session, transcript

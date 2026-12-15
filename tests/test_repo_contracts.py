@@ -213,6 +213,48 @@ def test_ui_is_split_into_subpackages() -> None:
     }
 
 
+def test_three_layer_ui_session_loop_decoupling() -> None:
+    """Enforce one-way layering across UI (AgentApp) -> AgentSession -> AgentLoop."""
+    import inspect
+
+    from agent_code.ui.app import AgentApp
+
+    # 1. AgentApp only accepts an AgentSession in __init__ and delegates slash/turn logic.
+    sig = inspect.signature(AgentApp.__init__)
+    params = [name for name in sig.parameters if name != "self"]
+    assert params == ["agent_session"]
+
+    app_imports = _resolved_imports(PACKAGE_ROOT / "ui" / "app.py")
+    assert "agent_code.agent_session" in app_imports
+    assert "agent_code.slash" not in app_imports
+    assert "agent_code.agent" not in app_imports
+    assert "agent_code.context" not in app_imports
+
+    # 2. AgentSession is headless: never imports Textual or widget/modal UI modules.
+    session_imports = _resolved_imports(PACKAGE_ROOT / "agent_session.py")
+    assert not any(
+        name == "textual" or name.startswith("textual.") for name in session_imports
+    )
+    forbidden_ui_prefixes = (
+        "agent_code.ui.app",
+        "agent_code.ui.chrome",
+        "agent_code.ui.input",
+        "agent_code.ui.modals",
+        "agent_code.ui.theme",
+        "agent_code.ui.transcript.block_log",
+        "agent_code.ui.transcript.blocks",
+    )
+    assert not any(
+        any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden_ui_prefixes)
+        for name in session_imports
+    )
+
+    # 3. AgentLoop (agent.py) never imports AgentSession or UI modules.
+    agent_imports = _resolved_imports(PACKAGE_ROOT / "agent.py")
+    assert "agent_code.agent_session" not in agent_imports
+    assert not any(name.startswith("agent_code.ui") for name in agent_imports)
+
+
 # ---- Async runtime ----------------------------------------------------------
 
 
@@ -415,6 +457,7 @@ def test_core_package_structure_and_layering() -> None:
 
     forbidden_prefixes = (
         "agent_code.agent",
+        "agent_code.agent_session",
         "agent_code.wire",
         "agent_code.session",
         "agent_code.compaction",

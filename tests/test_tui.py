@@ -17,6 +17,7 @@ from textual.geometry import Offset
 from textual.selection import Selection
 from textual.widgets import OptionList
 
+from agent_code.agent_session import AgentSession
 from agent_code.output import OutputChunk, TranscriptItem, chunk_to_text
 from agent_code.runtime import RuntimeState
 from agent_code.slash import SlashContext, default_slash_registry
@@ -169,7 +170,7 @@ def _make_app(
     async def _noop_turn(line: str, wire: object) -> None:
         pass
 
-    return AgentApp(
+    agent_session = AgentSession(
         state,
         run_turn=_noop_turn,
         make_slash_context=make_ctx,
@@ -179,6 +180,7 @@ def _make_app(
         slash_registry=registry,
         cwd=tmp_path,
     )
+    return AgentApp(agent_session)
 
 
 def _log_text(app: AgentApp) -> str:
@@ -292,15 +294,15 @@ def test_app_shift_tab_cycles_permission_mode(tmp_path: Path) -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             prompt = app.query_one(PromptInput)
-            assert app._state.permission_mode == "default"
+            assert app.agent_session.state.permission_mode == "default"
             assert prompt.has_class("mode-default")
             await pilot.press("shift+tab")
             await pilot.pause()
-            assert app._state.permission_mode == "plan"
+            assert app.agent_session.state.permission_mode == "plan"
             assert prompt.has_class("mode-plan")
             await pilot.press("shift+tab")
             await pilot.pause()
-            assert app._state.permission_mode == "fullAccess"
+            assert app.agent_session.state.permission_mode == "fullAccess"
             assert prompt.has_class("mode-full")
 
     asyncio.run(run())
@@ -872,7 +874,7 @@ def test_prompt_input_placeholders_oversized_paste_and_expands_on_submit(tmp_pat
 
     async def run() -> None:
         app = _make_app(tmp_path)
-        app._run_turn = _record_turn
+        app.agent_session.run_turn = _record_turn
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             prompt = app.query_one(PromptInput)
@@ -987,7 +989,7 @@ def test_slash_permissions_command_updates_prompt_border(tmp_path: Path) -> None
 
             app._submit_text("/permissions plan")
             await pilot.pause()
-            assert app._state.permission_mode == "plan"
+            assert app.agent_session.state.permission_mode == "plan"
             assert prompt.has_class("mode-plan")
 
     asyncio.run(run())
@@ -1079,7 +1081,7 @@ def test_pending_confirm_prompt_supports_single_key_y_n(
             await pilot.press("n")
             await pilot.pause()
             assert await task2 is False
-            assert app._state.permission_mode == "default"
+            assert app.agent_session.state.permission_mode == "default"
 
     asyncio.run(run())
 
@@ -1104,7 +1106,7 @@ def test_pending_choice_prompt_supports_arrow_navigation_and_enter(tmp_path: Pat
             await pilot.pause()
             menu = app.query_one("#completion", OptionList)
             assert menu.display is True
-            assert app._live.pending_preview == []
+            assert app.agent_session.live.pending_preview == []
 
             await pilot.press("down")
             await pilot.press("enter")
@@ -1310,7 +1312,7 @@ def test_resume_command_direct_switches_and_hot_reloads_session(tmp_path: Path) 
 
     async def run() -> None:
         app = _make_app(tmp_path, initial_output=OutputChunk("BANNER\n"))
-        app._state.context_budget = ContextBudget(100_000)
+        app.agent_session.state.context_budget = ContextBudget(100_000)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             app._commit_item(OutputChunk("old session text\n"))
@@ -1329,11 +1331,11 @@ def test_resume_command_direct_switches_and_hot_reloads_session(tmp_path: Path) 
             assert app.query_one(ThinkingBlock).collapsed is True
 
             # Preferences and UI mode border updated from the resumed session.
-            assert app._state.permission_mode == "plan"
-            assert app._state.model == "deepseek-reasoner"
+            assert app.agent_session.state.permission_mode == "plan"
+            assert app.agent_session.state.model == "deepseek-reasoner"
             assert app.query_one(PromptInput).has_class("mode-plan")
             assert app.session is not None and app.session.session_id == target.session_id
-            assert app._state.context_budget.estimated_tokens > 0
+            assert app.agent_session.state.context_budget.estimated_tokens > 0
 
             # Replay is draw-only: sidecar file was not polluted by replayed items.
             after_resume_lines = target.transcript_path.read_text(encoding="utf-8").splitlines()
@@ -1445,11 +1447,11 @@ def test_ctrl_c_during_active_approval_prompt_aborts_turn_and_settles_default(
     turn_result: list[tuple[bool, bool]] = []
 
     async def blocking_turn(line: str, wire: object) -> None:
-        assert app._state.asker is not None
-        ans = await app._state.asker(
+        assert app.agent_session.state.asker is not None
+        ans = await app.agent_session.state.asker(
             {"type": "confirm", "message": "Run slow command?", "default": False}
         )
-        turn_result.append((bool(ans), app._state.abort_event.is_set()))
+        turn_result.append((bool(ans), app.agent_session.state.abort_event.is_set()))
 
     async def run() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
@@ -1463,22 +1465,22 @@ def test_ctrl_c_during_active_approval_prompt_aborts_turn_and_settles_default(
                     break
             assert menu.display is True
             assert app._approval_ctrl is not None and app._approval_ctrl.is_active
-            assert app._busy
+            assert app.agent_session.busy
 
             await pilot.press("ctrl+c")
             for _ in range(30):
                 await pilot.pause(0.02)
-                if not app._busy:
+                if not app.agent_session.busy:
                     break
 
             assert not menu.display
             assert not app._approval_ctrl.is_active
-            assert not app._busy
+            assert not app.agent_session.busy
             assert turn_result == [(False, True)]
             assert app.is_running
 
     app = _make_app(tmp_path)
-    app._run_turn = blocking_turn
+    app.agent_session.run_turn = blocking_turn
     asyncio.run(run())
 
 
@@ -1490,8 +1492,8 @@ def test_external_abort_event_settles_ask_and_dismisses_modal(
     turn_result: list[str] = []
 
     async def blocking_turn(line: str, wire: object) -> None:
-        assert app._state.asker is not None
-        ans = await app._state.asker(
+        assert app.agent_session.state.asker is not None
+        ans = await app.agent_session.state.asker(
             {"type": "choice", "question": "Pick one", "labels": ["A", "B"], "default": 0}
         )
         turn_result.append(str(ans))
@@ -1508,19 +1510,19 @@ def test_external_abort_event_settles_ask_and_dismisses_modal(
                     break
             assert menu.display is True
 
-            app._state.abort_event.set()
+            app.agent_session.state.abort_event.set()
             for _ in range(30):
                 await pilot.pause(0.03)
-                if not app._busy and not menu.display:
+                if not app.agent_session.busy and not menu.display:
                     break
 
             assert not menu.display
             assert app._approval_ctrl is not None and not app._approval_ctrl.is_active
-            assert not app._busy
+            assert not app.agent_session.busy
             assert turn_result == ["0"]
 
     app = _make_app(tmp_path)
-    app._run_turn = blocking_turn
+    app.agent_session.run_turn = blocking_turn
     asyncio.run(run())
 
 
@@ -1540,7 +1542,7 @@ def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> N
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._busy = True
+            app.agent_session.busy = True
             try:
                 app._submit_text("/undo code.py")
                 app._submit_text(f"/resume {other_session.session_id}")
@@ -1552,7 +1554,7 @@ def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> N
                 assert target_file.read_text(encoding="utf-8") == "in-flight edit\n"
                 assert app.session is None
             finally:
-                app._busy = False
+                app.agent_session.busy = False
 
     asyncio.run(run())
 
@@ -1568,7 +1570,7 @@ def test_busy_submit_queues_in_live_panel_and_ctrl_j_promotes_to_steer(tmp_path:
             await pilot.pause()
             prompt = app.query_one(PromptInput)
             live = app.query_one(LivePanel)
-            app._busy = True
+            app.agent_session.busy = True
             try:
                 await pilot.press(*"focus on tests")
                 await pilot.press("enter")
@@ -1590,13 +1592,13 @@ def test_busy_submit_queues_in_live_panel_and_ctrl_j_promotes_to_steer(tmp_path:
                 live_after = str(live.content)
                 assert '↪ steering: "focus on tests"' in live_after
                 assert "⏳ queued:" not in live_after
-                queued, steering = app._state.pending_prompts_snapshot()
+                queued, steering = app.agent_session.state.pending_prompts_snapshot()
                 assert queued == []
                 assert steering == ["focus on tests"]
             finally:
-                app._state.drain_steer()
-                app._state.drain_input()
-                app._busy = False
+                app.agent_session.state.drain_steer()
+                app.agent_session.state.drain_input()
+                app.agent_session.busy = False
 
     asyncio.run(run())
 
@@ -1660,12 +1662,12 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
             line,
             provider,
             default_tools(),
-            app._state,
+            app.agent_session.state,
             cwd=tmp_path,
             wire=wire,
         )
 
-    app._run_turn = _run_turn
+    app.agent_session.run_turn = _run_turn
 
     async def run() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
@@ -1677,7 +1679,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
                 if step1_started.is_set():
                     break
             assert step1_started.is_set()
-            assert app._busy
+            assert app.agent_session.busy
 
             # Submit while busy -> enters normal queue
             app._submit_text("steer instruction")
@@ -1694,10 +1696,10 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
             release_step1.set()
             for _ in range(60):
                 await pilot.pause(0.03)
-                if not app._busy:
+                if not app.agent_session.busy:
                     break
 
-            assert not app._busy
+            assert not app.agent_session.busy
             assert provider.calls == 2
             log_plain = _log_text(app)
             assert "initial request" in log_plain
@@ -1887,5 +1889,78 @@ def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path:
             committed = _log_text(app)
             assert "tail" in committed
             assert committed.count("word") == body.count("word")
+
+    asyncio.run(run())
+
+
+# ---- headless AgentSession (decoupled from Textual UI) ---------------------
+
+
+def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path: Path) -> None:
+    """AgentSession operates completely without Textual: executes turns, routes slash
+    commands, polls cron prompts, and switches sessions while firing UI hooks."""
+    from agent_code.session import Session
+    from agent_code.wire import Wire
+
+    saved = Session.create(tmp_path)
+    saved.save_preferences(permission_mode="plan", model="custom-m")
+    saved.append_transcript(OutputChunk("saved line\n"))
+
+    committed: list[TranscriptItem] = []
+    reloaded: list[list[TranscriptItem]] = []
+    exited: list[bool] = []
+    due_prompts = ["cron hello"]
+
+    async def fake_turn(prompt: str, wire: Wire) -> None:
+        wire.send(TextDelta(f"reply:{prompt}\n\n"))
+
+    state = RuntimeState(permission_mode="default", model="mock", provider="mock")
+    agent_session = AgentSession(
+        state,
+        run_turn=fake_turn,
+        initial_output="BANNER\n",
+        poll_due=lambda: [due_prompts.pop(0)] if due_prompts else [],
+        slash_registry=default_slash_registry(),
+        cwd=tmp_path,
+    )
+    agent_session.on_commit = committed.append
+    agent_session.on_session_reloaded = reloaded.append
+    agent_session.on_exit = lambda: exited.append(True)
+
+    assert [type(i).__name__ for i in agent_session.take_initial_items()] == ["OutputChunk"]
+    assert agent_session.take_initial_items() == []
+
+    async def run() -> None:
+        agent_session.start()
+        try:
+            agent_session.submit_text("first turn")
+            agent_session.poll_cron()
+            for _ in range(30):
+                await asyncio.sleep(0.01)
+                if any(
+                    isinstance(i, OutputChunk) and "reply:cron hello" in i.text
+                    for i in committed
+                ):
+                    break
+
+            texts = [i.text for i in committed if isinstance(i, OutputChunk)]
+            assert any("reply:first turn" in t for t in texts)
+            assert any("reply:cron hello" in t for t in texts)
+
+            # Slash commands and session switch work headlessly
+            agent_session.submit_text(f"/resume {saved.session_id}")
+            assert agent_session.session is not None
+            assert agent_session.session.session_id == saved.session_id
+            assert state.permission_mode == "plan"
+            assert state.model == "custom-m"
+            assert len(reloaded) == 1
+            assert any(
+                isinstance(i, OutputChunk) and "saved line" in i.text for i in reloaded[0]
+            )
+
+            agent_session.submit_text("/exit")
+            assert exited == [True]
+        finally:
+            agent_session.stop()
 
     asyncio.run(run())
