@@ -112,12 +112,12 @@ def _parse_provider(name: str, raw: dict[str, Any]) -> ProviderConfig:
 
 
 @lru_cache(maxsize=None)
-def _cached_settings(config_path: str, home: str) -> Settings:
-    """Parse and cache settings; cache key covers path and home so tests can redirect."""
+def _cached_settings(config_path: str) -> Settings:
+    """Parse and cache settings keyed by the resolved config path."""
     path = Path(config_path)
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (FileNotFoundError, json.JSONDecodeError, PermissionError, UnicodeError, OSError):
+    except (OSError, ValueError):
         return Settings()
 
     if not isinstance(data, dict):
@@ -149,10 +149,10 @@ def load_settings(home: Path | None = None) -> Settings:
     """Load and cache ``~/.config/agent-code/settings.json``.
 
     A missing or malformed file yields empty Settings: providers not declared
-    there do not exist. Tests redirect ``home``; the cache keys on both inputs.
+    there do not exist. Tests redirect ``home``; the cache keys on the config path.
     """
     resolved_home = home if home is not None else Path.home()
-    return _cached_settings(str(default_config_path(resolved_home)), str(resolved_home))
+    return _cached_settings(str(default_config_path(resolved_home)))
 
 
 def reset_settings_cache() -> None:

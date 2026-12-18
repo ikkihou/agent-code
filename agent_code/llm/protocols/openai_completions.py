@@ -51,11 +51,7 @@ _STOP_REASON_MAP = {
 class OpenAICompletionsProvider:
     """Chat Completions streaming provider speaking to any OpenAI-compatible endpoint."""
 
-    constraints = ProtocolConstraints(
-        provider="openai",
-        replay_thinking="never",
-        supports_consecutive_user_messages=True,
-    )
+    constraints = ProtocolConstraints(provider="openai")
 
     def __init__(
         self,
@@ -157,15 +153,6 @@ class OpenAICompletionsProvider:
                 text = "\n".join(text_parts)
                 if text or not tool_results:
                     outbound.append({"role": "user", "content": text})
-            elif tool_results:
-                for block in tool_results:
-                    outbound.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": str(block.get("tool_use_id", "")),
-                            "content": str(block.get("content", "")),
-                        }
-                    )
 
         payload: dict[str, Any] = {
             "model": self.model,

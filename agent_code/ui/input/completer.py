@@ -20,10 +20,9 @@ _TOP_LEVEL_MAX_QUERY = 3
 
 @dataclass(frozen=True)
 class Suggestion:
-    """Single autocomplete candidate with replacement text, label, and description."""
+    """Single autocomplete candidate with replacement text and description."""
 
     insert: str
-    display: str
     meta: str = ""
 
 
@@ -62,7 +61,6 @@ class SlashCompleter:
             name = command.name.casefold()
             suggestion = Suggestion(
                 insert=f"/{command.name}",
-                display=f"/{command.name}",
                 meta=command.description,
             )
             if name.startswith(prefix):
@@ -193,8 +191,7 @@ class FileMentionCompleter:
         ranked.sort(key=lambda item: item[0])
 
         return [
-            Suggestion(insert=path, display=path.rsplit("/", 1)[-1], meta=path)
-            for _, path in ranked[:_MAX_MENTION_RESULTS]
+            Suggestion(insert=path, meta=path) for _, path in ranked[:_MAX_MENTION_RESULTS]
         ]
 
 
@@ -217,7 +214,6 @@ class CompletionSource:
                 hits.append(
                     Suggestion(
                         insert=f"/resume {summary.session_id}",
-                        display=summary.session_id,
                         meta=format_session_label(summary),
                     )
                 )
@@ -226,7 +222,7 @@ class CompletionSource:
     def suggestions(self, line: str) -> tuple[list[Suggestion], int]:
         """Return ``(suggestions, replace_len)`` for the active word at the end of ``line``."""
         if line.startswith("/") and not any(ch.isspace() for ch in line):
-            return list(self._slash.suggestions(line)), len(line)
+            return self._slash.suggestions(line), len(line)
         if line.startswith("/resume "):
             arg = line[len("/resume ") :]
             if not any(ch.isspace() for ch in arg):
@@ -234,7 +230,7 @@ class CompletionSource:
                 if resume_hits:
                     return resume_hits, len(line)
         if self._mention is not None:
-            mentions = list(self._mention.suggestions(line))
+            mentions = self._mention.suggestions(line)
             if mentions:
                 index = line.rfind("@")
                 return mentions, len(line) - index

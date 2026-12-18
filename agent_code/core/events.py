@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -112,3 +113,12 @@ AgentEvent = (
 )
 
 AgentEventSink = Callable[[AgentEvent], Awaitable[None] | None]
+
+
+async def emit_event(emit: AgentEventSink | None, event: AgentEvent) -> None:
+    """Invoke ``emit`` with ``event``, awaiting async sinks."""
+    if emit is None:
+        return
+    result = emit(event)
+    if inspect.isawaitable(result):
+        await result

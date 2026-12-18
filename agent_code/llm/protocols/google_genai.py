@@ -103,12 +103,10 @@ class GoogleGenAIProvider:
                     )
                 ):
                     contents[-1]["parts"].append(part)
-                    _patch_function_response_names(
-                        contents[:-1], contents[-1]["parts"], message
-                    )
+                    _patch_function_response_names(contents[:-1], contents[-1]["parts"])
                 else:
                     parts_list = [part]
-                    _patch_function_response_names(contents, parts_list, message)
+                    _patch_function_response_names(contents, parts_list)
                     contents.append({"role": "user", "parts": parts_list})
                 continue
 
@@ -153,8 +151,8 @@ class GoogleGenAIProvider:
                         )
             if role == "user" and parts and any("functionResponse" in p for p in parts):
                 # functionResponse needs the called function's name; pair with history.
-                _patch_function_response_names(contents, parts, message)
-            contents.append({"role": role, "parts": [p for p in parts if p]})
+                _patch_function_response_names(contents, parts)
+            contents.append({"role": role, "parts": parts})
 
         payload: dict[str, Any] = {
             "contents": contents,
@@ -323,7 +321,6 @@ class GoogleGenAIProvider:
 def _patch_function_response_names(
     previous_contents: list[dict[str, Any]],
     parts: list[dict[str, Any]],
-    result_message: Mapping[str, Any],
 ) -> None:
     """Fill ``functionResponse.name`` by pairing each result with its prior functionCall.
 
@@ -348,4 +345,3 @@ def _patch_function_response_names(
             if index < len(call_names):
                 part["functionResponse"]["name"] = call_names[index]
                 index += 1
-    _ = result_message

@@ -14,16 +14,21 @@ from ...approval import diff_line_style, render_diff
 from ...output import OutputChunk, ThinkingItem, ToolCallItem, chunk_to_text
 from ...theme import style
 from .events import format_tool_call
-from .sink import format_step_title
+from .sink import format_step_title, step_summary_parts
+
+
+def _duration_label(duration: float) -> str:
+    """Format a positive thinking duration as milliseconds under 1s, else seconds."""
+    if duration < 1:
+        return f"{max(1, round(duration * 1000))}ms"
+    return f"{duration:.1f}s"
 
 
 def _format_thinking_title(duration: float) -> str:
     """Format the collapsed header for a ThinkingBlock (e.g. ``✻ Thought for 184ms``)."""
     if duration <= 0:
         return "✻ Thought"
-    if duration < 1:
-        return f"✻ Thought for {max(1, round(duration * 1000))}ms"
-    return f"✻ Thought for {duration:.1f}s"
+    return f"✻ Thought for {_duration_label(duration)}"
 
 
 def _extract_visual_selection(selection: Selection, lines: list[str]) -> str | None:
@@ -94,8 +99,7 @@ def _style_thinking_label(duration: float) -> Content:
     text.append("✻", style=style("thinking.mark"))
     text.append(" Thought", style=style("thinking.label"))
     if duration > 0:
-        dur_str = f"{max(1, round(duration * 1000))}ms" if duration < 1 else f"{duration:.1f}s"
-        text.append(f" for {dur_str}", style=style("thinking.duration"))
+        text.append(f" for {_duration_label(duration)}", style=style("thinking.duration"))
     return Content.from_rich_text(text)
 
 
@@ -137,22 +141,21 @@ def _style_step_label(
     """Build a multi-toned Content label for a StepBlock."""
     text = Text()
     text.append("✻ ", style=style("step.mark"))
-    if thinking_count <= 0 and tool_count <= 0:
+    parts = step_summary_parts(thinking_count, tool_count)
+    if not parts:
         text.append("0 steps", style=style("step.empty"))
         return Content.from_rich_text(text)
-    if thinking_count > 0:
-        text.append(f"{thinking_count} thinking", style=style("step.thinking"))
-        if tool_count > 0:
+    if has_error:
+        tool_style = style("step.tools.error")
+    elif has_warn:
+        tool_style = style("step.tools.warn")
+    else:
+        tool_style = style("step.tools")
+    for index, (kind, label) in enumerate(parts):
+        if index:
             text.append(", ", style=style("step.sep"))
-    if tool_count > 0:
-        noun = "tool" if tool_count == 1 else "tools"
-        if has_error:
-            tool_style = style("step.tools.error")
-        elif has_warn:
-            tool_style = style("step.tools.warn")
-        else:
-            tool_style = style("step.tools")
-        text.append(f"{tool_count} {noun}", style=tool_style)
+        label_style = style("step.thinking") if kind == "thinking" else tool_style
+        text.append(label, style=label_style)
     return Content.from_rich_text(text)
 
 
@@ -162,7 +165,19 @@ def _apply_styled_label(block: Collapsible, styled: Content) -> None:
     block._title.label = styled
 
 
-class ThinkingBlock(Collapsible):
+class _StyledTitleCollapsible(Collapsible):
+    """Collapsible widget that keeps a multi-toned Content title label synced."""
+
+    def _watch_title(self, title: str) -> None:
+        """Keep the multi-toned Content label synced when ``title`` changes."""
+        styled = getattr(self, "_styled_label", None)
+        if styled is not None:
+            _apply_styled_label(self, styled)
+        else:
+            self._title.label = title
+
+
+class ThinkingBlock(_StyledTitleCollapsible):
     """Collapsible block displaying a single extended-thinking segment."""
 
     def __init__(self, item: ThinkingItem) -> None:
@@ -180,14 +195,6 @@ class ThinkingBlock(Collapsible):
             classes="thinking -collapsed",
         )
         _apply_styled_label(self, self._styled_label)
-
-    def _watch_title(self, title: str) -> None:
-        """Keep the multi-toned Content label synced when ``title`` changes."""
-        styled = getattr(self, "_styled_label", None)
-        if styled is not None:
-            _apply_styled_label(self, styled)
-        else:
-            self._title.label = title
 
 
 def _append_dict_args(detail: Text, parsed: dict[object, object]) -> None:
@@ -260,7 +267,7 @@ def _format_tool_detail(item: ToolCallItem) -> Text:
     return detail
 
 
-class ToolCallBlock(Collapsible):
+class ToolCallBlock(_StyledTitleCollapsible):
     """Collapsible block displaying a single finished tool call."""
 
     def __init__(self, item: ToolCallItem) -> None:
@@ -276,16 +283,8 @@ class ToolCallBlock(Collapsible):
         )
         _apply_styled_label(self, self._styled_label)
 
-    def _watch_title(self, title: str) -> None:
-        """Keep the multi-toned Content label synced when ``title`` changes."""
-        styled = getattr(self, "_styled_label", None)
-        if styled is not None:
-            _apply_styled_label(self, styled)
-        else:
-            self._title.label = title
 
-
-class StepBlock(Collapsible):
+class StepBlock(_StyledTitleCollapsible):
     """Collapsible group of consecutive thinking and tool-call blocks between prose chunks."""
 
     def __init__(self, first: ThinkingItem | ToolCallItem | None = None) -> None:
@@ -306,14 +305,6 @@ class StepBlock(Collapsible):
         _apply_styled_label(self, self._styled_label)
         if first is not None:
             self.append_step_item(first)
-
-    def _watch_title(self, title: str) -> None:
-        """Keep the multi-toned Content label synced when ``title`` changes."""
-        styled = getattr(self, "_styled_label", None)
-        if styled is not None:
-            _apply_styled_label(self, styled)
-        else:
-            self._title.label = title
 
     def compose(self) -> ComposeResult:
         """Yield the collapsible title and contents container."""
@@ -344,7 +335,6 @@ class StepBlock(Collapsible):
             has_warn=self._has_warn,
         )
         self.title = title
-        _apply_styled_label(self, self._styled_label)
         if self._contents_container is not None and self._contents_container.is_attached:
             if self._contents_container._pending_children:
                 self._contents_container.compose_add_child(widget)

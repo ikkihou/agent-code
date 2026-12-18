@@ -111,12 +111,6 @@ def format_tool_fold(items: list[tuple[str, str]]) -> str:
     return f"{mark} {len(items)} tools: " + ", ".join(parts)
 
 
-def tool_fold_chunk(items: list[tuple[str, str]]) -> OutputChunk | None:
-    """Wrap ``format_tool_fold(items)`` in an OutputChunk, or return None when empty."""
-    line = format_tool_fold(items)
-    return OutputChunk(line + "\n") if line else None
-
-
 def event_to_chunks(event: WireEvent) -> list[OutputChunk]:
     """Convert a non-streaming wire event into a list of display OutputChunks."""
     if isinstance(event, Line):
@@ -124,8 +118,8 @@ def event_to_chunks(event: WireEvent) -> list[OutputChunk]:
     if isinstance(event, PromptEcho):
         return [render_user_prompt(event.text)]
     if isinstance(event, ToolCallCompleted):
-        chunk = tool_fold_chunk([(event.name, tool_outcome(event))])
-        return [chunk] if chunk is not None else []
+        line = format_tool_fold([(event.name, tool_outcome(event))])
+        return [OutputChunk(line + "\n")]
     if isinstance(event, DiffPreview):
         header = f"\nDiff for {event.path}:"
         header_spans = (

@@ -35,7 +35,7 @@ from .input.completer import CompletionSource
 from .input.completion_menu import CompletionController
 from .input.paste import PasteCache
 from .input.prompt import PromptInput
-from .modals.approval import ApprovalController
+from .modals.approval import ApprovalController, format_prompt_answer
 from .modals.session_picker import open_resume_picker
 from .theme import AGENT_THEME
 from .transcript.block_log import BlockLog
@@ -46,7 +46,6 @@ from .transcript.sink import TranscriptSink
 class AgentApp(App[None]):
     """Interactive Textual REPL frontend."""
 
-    INLINE_PADDING = 0
     CSS_PATH = "styles/default.tcss"
 
     BINDINGS = [
@@ -101,7 +100,7 @@ class AgentApp(App[None]):
             self._banner = banner
             self._initial_items.insert(0, banner)
 
-        self._unsubscribe = self._agent_session.subscribe(self._on_session_event)
+        self._agent_session.subscribe(self._on_session_event)
 
     @property
     def agent_session(self) -> AgentSession:
@@ -137,7 +136,6 @@ class AgentApp(App[None]):
             self._prompt,
         )
         self._approval_ctrl = ApprovalController(
-            self._agent_session.state,
             self._live,
             question_line,
             menu,
@@ -265,7 +263,6 @@ class AgentApp(App[None]):
         abort_event = self._agent_session.state.abort_event
         if abort_event.is_set():
             return self._default_answer(request)
-        choice = request.get("type") == "choice"
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
 
         def _resolve(option_index: int) -> None:
@@ -285,7 +282,7 @@ class AgentApp(App[None]):
                     future.cancel()
                     if self._approval_ctrl.is_active:
                         self._approval_ctrl.handle_key("escape")
-                    return "0" if choice else False
+                    return self._default_answer(request)
         return future.result()
 
     @staticmethod
@@ -304,20 +301,16 @@ class AgentApp(App[None]):
     @staticmethod
     def _answer_chunk(request: PromptRequest, option_index: int) -> OutputChunk:
         """Format the settled prompt and answer for the conversation log."""
-        from .modals.approval import format_prompt_answer
-
         if request.get("type") == "choice":
             labels = [str(label) for label in (request.get("labels") or [])]
             answer = labels[option_index] if 0 <= option_index < len(labels) else "skip"
             return format_prompt_answer(request, answer)
         return format_prompt_answer(request, "yes" if option_index == 0 else "no")
 
-    def _on_approval_changed(self, answer_chunk: OutputChunk | None) -> None:
+    def _on_approval_changed(self) -> None:
         """Refresh UI panels when an approval prompt opens or resolves."""
         self._refresh_live()
         self._sync_status()
-        if answer_chunk is not None:
-            self._commit_item(answer_chunk)
 
     def _open_resume_picker(self, cwd: Path, current_id: str | None) -> None:
         """Open an interactive OptionList menu to choose and hot-reload a saved session."""

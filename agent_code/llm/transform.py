@@ -40,7 +40,6 @@ class ProtocolConstraints:
     replay_thinking: ReplayThinking = "never"
     tool_call_id_pattern: str = r"^[a-zA-Z0-9_-]+$"
     max_tool_call_id_length: int = 64
-    supports_images: bool = True
     supports_consecutive_user_messages: bool = True
 
 
@@ -67,11 +66,10 @@ def transform_messages(
     """
     cleaned = [_copy_message(message) for message in messages]
     _apply_thinking_policy(cleaned, constraints)
-    id_mapping = _normalize_tool_call_ids(cleaned, constraints)
+    _normalize_tool_call_ids(cleaned, constraints)
     _compensate_orphan_tool_uses(cleaned)
     if not constraints.supports_consecutive_user_messages:
         _merge_consecutive_user_messages(cleaned)
-    _ = id_mapping
     return cleaned
 
 
@@ -132,8 +130,8 @@ def _needs_rewrite(
 def _normalize_tool_call_ids(
     messages: list[dict[str, Any]],
     constraints: ProtocolConstraints,
-) -> dict[str, str]:
-    """Rewrite tool-call ids that violate the protocol pattern; returns the mapping."""
+) -> None:
+    """Rewrite tool-call ids that violate the protocol pattern in place."""
     pattern = re.compile(constraints.tool_call_id_pattern)
     mapping: dict[str, str] = {}
     taken: set[str] = set()
@@ -163,11 +161,10 @@ def _normalize_tool_call_ids(
                 mapping[old] = new_id
                 taken.add(new_id)
     if not mapping:
-        return {}
+        return
     for message in messages:
         rename_tool_use_ids(message, mapping)
         rename_tool_result_ids(message, mapping)
-    return mapping
 
 
 def _make_compliant_id(
@@ -187,7 +184,7 @@ def _make_compliant_id(
             candidate = suffix[-max_len:]
         else:
             candidate = base[: max_len - len(suffix)] + suffix
-        if candidate not in taken and candidate not in existing.values():
+        if candidate not in taken:
             return candidate
         counter += 1
 

@@ -99,10 +99,9 @@ class OpenAIResponsesProvider:
                 continue
             content = message.get("content")
             if isinstance(content, str):
-                item_type = "message"
                 items.append(
                     {
-                        "type": item_type,
+                        "type": "message",
                         "role": role,
                         "content": content,
                     }
@@ -291,8 +290,6 @@ class OpenAIResponsesProvider:
                             delta = str(event.get("delta", ""))
                             text_parts.append(delta)
                             yield ModelStreamEvent(type="text_delta", text=delta)
-                        elif event_type == "response.reasoning_summary_text.delta":
-                            pass  # summaries are display-only; replay uses encrypted_content
                         elif event_type == "response.output_item.added":
                             item = event.get("item") or {}
                             if item.get("type") == "function_call":

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from io import StringIO
 from typing import Literal, cast
@@ -21,7 +21,6 @@ from .theme import THEME, style
 
 OutputFormat = Literal["plain", "markdown"]
 StyleAndText = tuple[str, str]
-OutputWriter = Callable[["OutputChunk"], None]
 
 _MD_DEFAULT_WIDTH = 100
 _MD_CONSOLE_CACHE_LIMIT = 8

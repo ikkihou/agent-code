@@ -9,7 +9,7 @@ from rich.cells import cell_len
 
 from ... import __version__
 from ...output import OutputChunk, Span, StyleAndText
-from .textfit import clip_fragments, display_path, middle_truncate
+from .textfit import clip_fragments, display_path, middle_truncate, split_path
 
 _BAO: tuple[str, ...] = (
     "  ╭─^─╮ ",
@@ -55,11 +55,11 @@ def build_banner(
     content_width = max(1, columns - 2 * gutter - logo_width - _SEP_WIDTH)
 
     path = middle_truncate(display_path(cwd), max(8, content_width))
-    cut = max(path.rfind("/"), path.rfind("\\"))
+    prefix, leaf = split_path(path)
     path_fragments: list[StyleAndText] = (
         [(_ROLE_PROJECT, path)]
-        if cut < 0
-        else [(_ROLE_LABEL, path[: cut + 1]), (_ROLE_PROJECT, path[cut + 1 :])]
+        if not prefix
+        else [(_ROLE_LABEL, prefix), (_ROLE_PROJECT, leaf)]
     )
     head: list[StyleAndText] = [
         (_ROLE_ACCENT, "agent-code"),
@@ -91,7 +91,7 @@ def build_banner(
     fragments: list[StyleAndText] = [("", "\n")]
     for index, row in enumerate(rows):
         if index < len(_BAO):
-            role = _BAO_GRADIENT[index % len(_BAO_GRADIENT)]
+            role = _BAO_GRADIENT[index]
             fragments.append((role, _BAO[index]))
             fragments.append((_ROLE_NOISE, _SEP))
         else:

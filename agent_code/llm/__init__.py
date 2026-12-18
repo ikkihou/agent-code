@@ -29,9 +29,7 @@ from .config import (
 from .mock import MockProvider
 from .protocols.anthropic_messages import (
     AnthropicProvider,
-    _content_block_to_dict,
     _to_model_response,
-    _translate_sdk_delta,
 )
 from .types import (
     AgentMessage,
@@ -45,7 +43,6 @@ from .types import (
     assistant_message,
     convert_to_llm,
     custom_message,
-    default_convert_to_llm,
     system_message,
     tool_result_message,
     user_message,
@@ -63,7 +60,6 @@ __all__ = [
     "assistant_message",
     "convert_to_llm",
     "custom_message",
-    "default_convert_to_llm",
     "system_message",
     "tool_result_message",
     "user_message",
@@ -86,8 +82,6 @@ __all__ = [
     "settings_env_value",
     "_ABORT_POLL_S",
     "_to_model_response",
-    "_content_block_to_dict",
-    "_translate_sdk_delta",
 ]
 
 

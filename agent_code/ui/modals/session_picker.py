@@ -26,6 +26,8 @@ def open_resume_picker(
         notice = "No sessions found."
         on_commit(OutputChunk(notice + "\n", spans=(Span(notice, "help.description"), Span("\n"))))
         return
+    if approval_ctrl is None:
+        return
 
     candidates = [
         s
@@ -40,8 +42,6 @@ def open_resume_picker(
         (i for i, s in enumerate(candidates) if s.session_id != current_id),
         0,
     )
-    if approval_ctrl is None:
-        return
 
     def _on_pick(option_index: int) -> None:
         if 0 <= option_index < len(candidates):

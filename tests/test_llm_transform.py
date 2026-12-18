@@ -13,7 +13,6 @@ from agent_code.llm.types import (
     custom_message,
     make_text_block,
     make_thinking_block,
-    make_tool_result_block,
     set_provenance,
     system_message,
     tool_result_message,

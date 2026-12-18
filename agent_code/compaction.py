@@ -6,15 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .context import estimate_message_tokens, estimate_messages_tokens
-from .llm.types import (
-    content_blocks as _canonical_content_blocks,
-)
-from .llm.types import (
-    tool_result_ids as _canonical_tool_result_ids,
-)
-from .llm.types import (
-    tool_use_ids as _canonical_tool_use_ids,
-)
+from .llm.types import content_blocks, tool_result_ids, tool_use_ids
 
 _PIN_COUNT = 2
 
@@ -58,21 +50,6 @@ def compact_to_budget(
     return compacted
 
 
-def _content_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """Extract dict content blocks from a structured message."""
-    return _canonical_content_blocks(message)
-
-
-def _tool_use_ids(message: dict[str, Any]) -> set[str]:
-    """Return all tool_use block IDs from an assistant message."""
-    return _canonical_tool_use_ids(message)
-
-
-def _tool_result_ids(message: dict[str, Any]) -> set[str]:
-    """Return all tool_use_id values answered by a user message."""
-    return _canonical_tool_result_ids(message)
-
-
 def is_safe_boundary(messages: list[dict[str, Any]], index: int) -> bool:
     """Return True if splitting before ``messages[index]`` leaves no unanswered tool_use."""
     if index <= 0 or index >= len(messages):
@@ -80,8 +57,8 @@ def is_safe_boundary(messages: list[dict[str, Any]], index: int) -> bool:
 
     pending: set[str] = set()
     for message in messages[:index]:
-        pending |= _tool_use_ids(message)
-        pending -= _tool_result_ids(message)
+        pending |= tool_use_ids(message)
+        pending -= tool_result_ids(message)
     return not pending
 
 
@@ -145,7 +122,7 @@ def _collect_compaction_stats(messages: list[dict[str, Any]]) -> _CompactionStat
         if isinstance(content, str) and content.startswith("<compacted-history>"):
             stats.previous_summary = content
             continue
-        for block in _content_blocks(msg):
+        for block in content_blocks(msg):
             if block.get("type") != "tool_use":
                 continue
             stats.tool_count += 1

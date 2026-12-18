@@ -24,6 +24,7 @@ from .events import (
     ToolExecutionEnd,
     ToolExecutionStart,
     ToolExecutionUpdate,
+    emit_event,
 )
 
 ToolExecutionMode = Literal["sequential", "parallel"]
@@ -286,7 +287,8 @@ def _error_tool_result(
     )
 
 
-def _lookup_tool(tools: ToolRegistry | Sequence[Tool], name: str) -> Tool | None:
+def lookup_tool(tools: ToolRegistry | Sequence[Tool], name: str) -> Tool | None:
+    """Return the tool named ``name`` from a registry or tool sequence, if present."""
     if isinstance(tools, ToolRegistry):
         return tools.get(name)
     for tool in tools:
@@ -332,11 +334,15 @@ def _coerce_after_result(
     return None
 
 
-async def _call_hook(fn: Callable[..., Any], context_arg: Any, signal: CancellationSignal | None) -> Any:
+async def call_with_optional_signal(
+    fn: Callable[..., Any],
+    arg: Any,
+    signal: CancellationSignal | None,
+) -> Any:
     try:
         sig = inspect.signature(fn)
     except ValueError, TypeError:
-        res = fn(context_arg, signal)
+        res = fn(arg, signal)
     else:
         params = [
             p
@@ -345,9 +351,9 @@ async def _call_hook(fn: Callable[..., Any], context_arg: Any, signal: Cancellat
         ]
         has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
         if len(params) >= 2 or has_varargs:
-            res = fn(context_arg, signal)
+            res = fn(arg, signal)
         else:
-            res = fn(context_arg)
+            res = fn(arg)
     if inspect.isawaitable(res):
         return await res
     return res
@@ -423,7 +429,7 @@ async def prepare_tool_call(
             is_error=True,
         )
 
-    tool = _lookup_tool(tools, tool_call.name)
+    tool = lookup_tool(tools, tool_call.name)
     if tool is None:
         return _ImmediateToolCallOutcome(
             kind="immediate",
@@ -462,7 +468,7 @@ async def prepare_tool_call(
 
     if before_tool_call is not None:
         try:
-            raw_before = await _call_hook(
+            raw_before = await call_with_optional_signal(
                 before_tool_call,
                 BeforeToolCallContext(
                     assistant_message=assistant_message,
@@ -620,7 +626,7 @@ async def finalize_executed_tool_call(
 
     if after_tool_call is not None:
         try:
-            raw_after = await _call_hook(
+            raw_after = await call_with_optional_signal(
                 after_tool_call,
                 AfterToolCallContext(
                     assistant_message=assistant_message,
@@ -758,7 +764,7 @@ def partition_tool_calls(
     batches: list[list[ToolCall]] = []
     current: list[ToolCall] = []
     for call in calls:
-        tool = _lookup_tool(tools, call.name)
+        tool = lookup_tool(tools, call.name)
         is_parallel = tool is not None and (
             tool.execution_mode == "parallel"
             or (tool.execution_mode is None and tool.is_read_only)
@@ -795,14 +801,6 @@ def outcome_to_tool_result_message(outcome: AgentToolCallOutcome) -> dict[str, A
     )
 
 
-async def _emit_event(emit: AgentEventSink | None, event: Any) -> None:
-    if emit is None:
-        return
-    res = emit(event)
-    if inspect.isawaitable(res):
-        await res
-
-
 async def fail_truncated_tool_call_batch(
     calls: Sequence[ToolCall],
     emit: AgentEventSink | None = None,
@@ -811,7 +809,7 @@ async def fail_truncated_tool_call_batch(
     messages: list[dict[str, Any]] = []
     outcomes: list[AgentToolCallOutcome] = []
     for call in calls:
-        await _emit_event(
+        await emit_event(
             emit,
             ToolExecutionStart(
                 tool_call_id=call.id,
@@ -832,7 +830,7 @@ async def fail_truncated_tool_call_batch(
             is_error=True,
             duration_ms=None,
         )
-        await _emit_event(
+        await emit_event(
             emit,
             ToolExecutionEnd(
                 tool_call_id=call.id,
@@ -844,8 +842,8 @@ async def fail_truncated_tool_call_batch(
             ),
         )
         msg = outcome_to_tool_result_message(outcome)
-        await _emit_event(emit, MessageStart(message=msg))
-        await _emit_event(emit, MessageEnd(message=msg))
+        await emit_event(emit, MessageStart(message=msg))
+        await emit_event(emit, MessageEnd(message=msg))
         outcomes.append(outcome)
         messages.append(msg)
     return ExecutedToolCallBatch(messages=messages, outcomes=outcomes, terminate=False)
@@ -876,7 +874,7 @@ async def execute_tool_call_batch(
     for batch in batches:
         if len(batch) == 1:
             call = batch[0]
-            await _emit_event(
+            await emit_event(
                 emit,
                 ToolExecutionStart(
                     tool_call_id=call.id,
@@ -893,7 +891,7 @@ async def execute_tool_call_batch(
                 before_tool_call=before_tool_call,
                 after_tool_call=after_tool_call,
                 signal=signal,
-                on_update=lambda partial, c=call: _emit_event(
+                on_update=lambda partial, c=call: emit_event(
                     emit,
                     ToolExecutionUpdate(
                         tool_call_id=c.id,
@@ -903,7 +901,7 @@ async def execute_tool_call_batch(
                     ),
                 ),
             )
-            await _emit_event(
+            await emit_event(
                 emit,
                 ToolExecutionEnd(
                     tool_call_id=call.id,
@@ -915,8 +913,8 @@ async def execute_tool_call_batch(
                 ),
             )
             msg = outcome_to_tool_result_message(outcome)
-            await _emit_event(emit, MessageStart(message=msg))
-            await _emit_event(emit, MessageEnd(message=msg))
+            await emit_event(emit, MessageStart(message=msg))
+            await emit_event(emit, MessageEnd(message=msg))
             all_outcomes.append(outcome)
             all_messages.append(msg)
         else:
@@ -925,7 +923,7 @@ async def execute_tool_call_batch(
                 AgentToolCallOutcome | Callable[[], Awaitable[AgentToolCallOutcome]]
             ] = []
             for call in batch:
-                await _emit_event(
+                await emit_event(
                     emit,
                     ToolExecutionStart(
                         tool_call_id=call.id,
@@ -948,7 +946,7 @@ async def execute_tool_call_batch(
                         is_error=prep.is_error,
                         duration_ms=None,
                     )
-                    await _emit_event(
+                    await emit_event(
                         emit,
                         ToolExecutionEnd(
                             tool_call_id=call.id,
@@ -977,7 +975,7 @@ async def execute_tool_call_batch(
                             is_error=True,
                             duration_ms=None,
                         )
-                        await _emit_event(
+                        await emit_event(
                             emit,
                             ToolExecutionEnd(
                                 tool_call_id=c.id,
@@ -994,7 +992,7 @@ async def execute_tool_call_batch(
                         p,
                         tool_context,
                         signal,
-                        lambda partial, tc=c: _emit_event(
+                        lambda partial, tc=c: emit_event(
                             emit,
                             ToolExecutionUpdate(
                                 tool_call_id=tc.id,
@@ -1012,7 +1010,7 @@ async def execute_tool_call_batch(
                         after_tool_call=after_tool_call,
                         signal=signal,
                     )
-                    await _emit_event(
+                    await emit_event(
                         emit,
                         ToolExecutionEnd(
                             tool_call_id=c.id,
@@ -1039,8 +1037,8 @@ async def execute_tool_call_batch(
             )
             for outcome in batch_outcomes:
                 msg = outcome_to_tool_result_message(outcome)
-                await _emit_event(emit, MessageStart(message=msg))
-                await _emit_event(emit, MessageEnd(message=msg))
+                await emit_event(emit, MessageStart(message=msg))
+                await emit_event(emit, MessageEnd(message=msg))
                 all_outcomes.append(outcome)
                 all_messages.append(msg)
 

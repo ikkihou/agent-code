@@ -16,6 +16,7 @@ from .textfit import (
     clip_fragments,
     display_path,
     middle_truncate,
+    split_path,
     visible_width,
 )
 
@@ -112,10 +113,9 @@ def _toolbar_style(token: str) -> str:
 def _cwd_fragments(cwd: Path) -> list[StyleAndText]:
     """Build styled path fragments with the leaf project directory highlighted."""
     text = middle_truncate(display_path(cwd), _CWD_MAX_CELLS)
-    cut = max(text.rfind("/"), text.rfind("\\"))
-    if cut < 0:
+    prefix, name = split_path(text)
+    if not prefix:
         return [(_toolbar_style("seg.project"), text)]
-    prefix, name = text[: cut + 1], text[cut + 1 :]
     fragments: list[StyleAndText] = [(_toolbar_style("seg.cwd"), prefix)]
     if name:
         fragments.append((_toolbar_style("seg.project"), name))
@@ -235,14 +235,9 @@ def render_status(
     """Render the bottom status bar into a Rich ``Text`` object."""
     text = Text()
     for kind, piece in bottom_toolbar(state, cwd=cwd, git=git, width=width):
-        color = _STATUS_FG
-        is_ctx = False
-        for token, token_color in _STATUS_COLORS.items():
-            if token in kind:
-                color = token_color
-                is_ctx = token in ("seg.ctx", "ctx.hot", "ctx.critical")
-                break
-        if is_ctx:
+        token = kind.removeprefix("class:bottom-toolbar class:")
+        color = _STATUS_COLORS.get(token, _STATUS_FG)
+        if token in ("seg.ctx", "ctx.hot", "ctx.critical"):
             _append_context_segment(text, piece, color.removeprefix("bold "))
         else:
             text.append(piece, style=color)

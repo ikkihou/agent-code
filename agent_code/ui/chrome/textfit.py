@@ -84,6 +84,14 @@ def middle_truncate(text: str, max_cells: int) -> str:
     return clip_text(tail, max_cells)
 
 
+def split_path(text: str) -> tuple[str, str]:
+    """Split ``text`` into a directory prefix (including separator) and leaf name."""
+    cut = max(text.rfind("/"), text.rfind("\\"))
+    if cut < 0:
+        return "", text
+    return text[: cut + 1], text[cut + 1 :]
+
+
 def display_path(path: Path) -> str:
     """Format ``path`` with the user's home directory replaced by ``~``."""
     try:

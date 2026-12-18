@@ -187,18 +187,8 @@ def _fd_is_read_only(args: list[str]) -> bool:
     return not any(arg.startswith(("-x", "-X", "--exec")) for arg in args)
 
 
-def _sort_is_read_only(args: list[str]) -> bool:
-    """``sort -o FILE`` / ``--output FILE`` writes a file."""
-    for arg in args:
-        if arg.startswith("--output"):
-            return False
-        if arg.startswith("-") and not arg.startswith("--") and "o" in arg[1:]:
-            return False
-    return True
-
-
-def _tree_is_read_only(args: list[str]) -> bool:
-    """``tree -o FILE`` writes the listing to a file."""
+def _no_output_file_flag(args: list[str]) -> bool:
+    """Reject args where ``sort``/``tree`` would write to an output file (``-o`` / ``--output``)."""
     for arg in args:
         if arg.startswith("--output"):
             return False
@@ -217,8 +207,8 @@ _COMMAND_VALIDATORS: dict[str, Callable[[list[str]], bool]] = {
     "find": _find_is_read_only,
     "rg": _rg_is_read_only,
     "fd": _fd_is_read_only,
-    "sort": _sort_is_read_only,
-    "tree": _tree_is_read_only,
+    "sort": _no_output_file_flag,
+    "tree": _no_output_file_flag,
     "uniq": _uniq_is_read_only,
 }
 

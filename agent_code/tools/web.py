@@ -47,6 +47,12 @@ def _is_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) 
     return any(address in network for network in _BLOCKED_NETWORKS)
 
 
+async def _poll_abort(signal: CancellationSignal) -> None:
+    """Sleep until ``signal`` is set."""
+    while not signal.is_set():
+        await asyncio.sleep(_POLL_INTERVAL_S)
+
+
 async def _resolve_host(host: str, signal: CancellationSignal | None = None) -> list[str]:
     """Resolve ``host`` via ``loop.getaddrinfo`` bounded by ``DNS_TIMEOUT_S``."""
     if signal is not None and signal.is_set():
@@ -56,15 +62,13 @@ async def _resolve_host(host: str, signal: CancellationSignal | None = None) -> 
     lookup = asyncio.ensure_future(loop.getaddrinfo(host, None))
     watcher: asyncio.Future[None] | None = None
     if signal is not None:
-
-        async def _poll_abort() -> None:
-            while not signal.is_set():
-                await asyncio.sleep(_POLL_INTERVAL_S)
-
-        watcher = asyncio.ensure_future(_poll_abort())
+        watcher = asyncio.ensure_future(_poll_abort(signal))
     try:
+        waiters: list[asyncio.Future[Any]] = [lookup]
+        if watcher is not None:
+            waiters.append(watcher)
         done, _ = await asyncio.wait(
-            [lookup, *(w for w in (watcher,) if w is not None)],
+            waiters,
             timeout=DNS_TIMEOUT_S,
             return_when=asyncio.FIRST_COMPLETED,
         )
@@ -134,17 +138,12 @@ async def _get_once_with_abort(
     get_task = asyncio.ensure_future(client.get(url, headers=headers, params=params))
     watcher: asyncio.Future[None] | None = None
     if signal is not None:
-
-        async def _poll_abort() -> None:
-            while not signal.is_set():
-                await asyncio.sleep(_POLL_INTERVAL_S)
-
-        watcher = asyncio.ensure_future(_poll_abort())
+        watcher = asyncio.ensure_future(_poll_abort(signal))
     try:
-        done, _ = await asyncio.wait(
-            [get_task, *(w for w in (watcher,) if w is not None)],
-            return_when=asyncio.FIRST_COMPLETED,
-        )
+        waiters: list[asyncio.Future[Any]] = [get_task]
+        if watcher is not None:
+            waiters.append(watcher)
+        done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
         if signal is not None and signal.is_set():
             raise ValueError("request interrupted by user")
         return get_task.result()

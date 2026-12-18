@@ -52,8 +52,6 @@ def _content_block_to_dict(block: Any) -> dict[str, Any]:
     """Convert an SDK content block object into a canonical content block dict."""
     if hasattr(block, "model_dump"):
         return block.model_dump(exclude_none=True)
-    if hasattr(block, "dict"):
-        return block.dict(exclude_none=True)
 
     data: dict[str, Any] = {"type": block.type}
     for attr in ("text", "id", "name", "input", "thinking", "signature"):
@@ -258,18 +256,6 @@ class AnthropicProvider:
             if budget > 0:
                 kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
         return kwargs
-
-    async def complete(
-        self,
-        messages: Sequence[Mapping[str, Any]],
-        tools: list[Any] | None = None,
-        system: str | None = None,
-    ) -> ModelResponse:
-        """Run a completion by consuming ``complete_stream``."""
-        async for event in self.complete_stream(messages, tools, system):
-            if event.type == "completed" and event.response is not None:
-                return event.response
-        raise RuntimeError("provider stream ended without a completed response")
 
     async def complete_stream(
         self,

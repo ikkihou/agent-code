@@ -13,32 +13,26 @@ from ...runtime import RuntimeState
 from .status import GitInfo, read_git, render_status
 
 
-class LivePanel(Static):
+class _MarkupFreeStatic(Static):
+    """Static panel that renders plain Rich text without markup parsing."""
+
+    def __init__(
+        self,
+        *,
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+        disabled: bool = False,
+    ) -> None:
+        super().__init__(Text(), markup=False, name=name, id=id, classes=classes, disabled=disabled)
+
+
+class LivePanel(_MarkupFreeStatic):
     """Displays in-progress turn state: spinner and pending preview."""
 
-    def __init__(
-        self,
-        *,
-        name: str | None = None,
-        id: str | None = None,
-        classes: str | None = None,
-        disabled: bool = False,
-    ) -> None:
-        super().__init__(Text(), markup=False, name=name, id=id, classes=classes, disabled=disabled)
 
-
-class QuestionLine(Static):
+class QuestionLine(_MarkupFreeStatic):
     """Displays the single-line pending approval or choice question."""
-
-    def __init__(
-        self,
-        *,
-        name: str | None = None,
-        id: str | None = None,
-        classes: str | None = None,
-        disabled: bool = False,
-    ) -> None:
-        super().__init__(Text(), markup=False, name=name, id=id, classes=classes, disabled=disabled)
 
 
 class StatusBar(Static):

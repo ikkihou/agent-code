@@ -18,17 +18,23 @@ from .events import event_to_chunks, tool_outcome
 from .live import LiveArea, preview_lines
 
 
-def format_step_title(thinking_count: int, tool_count: int) -> str:
-    """Format the summary label for a collapsed StepBlock (e.g. ``✻ 1 thinking, 2 tools``)."""
-    parts: list[str] = []
+def step_summary_parts(thinking_count: int, tool_count: int) -> list[tuple[str, str]]:
+    """Return ``(kind, text)`` parts describing a step group's thinking and tool counts."""
+    parts: list[tuple[str, str]] = []
     if thinking_count > 0:
-        parts.append(f"{thinking_count} thinking")
+        parts.append(("thinking", f"{thinking_count} thinking"))
     if tool_count > 0:
         noun = "tool" if tool_count == 1 else "tools"
-        parts.append(f"{tool_count} {noun}")
+        parts.append(("tools", f"{tool_count} {noun}"))
+    return parts
+
+
+def format_step_title(thinking_count: int, tool_count: int) -> str:
+    """Format the summary label for a collapsed StepBlock (e.g. ``✻ 1 thinking, 2 tools``)."""
+    parts = step_summary_parts(thinking_count, tool_count)
     if not parts:
         return "✻ 0 steps"
-    return "✻ " + ", ".join(parts)
+    return "✻ " + ", ".join(text for _, text in parts)
 
 
 class TranscriptSink:

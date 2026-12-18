@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator
 from typing import Any
 
 from ..context import TokenUsage, estimate_messages_tokens
@@ -18,7 +18,7 @@ from .transform import ProtocolConstraints
 class MockProvider:
     """Deterministic in-memory model provider for local testing."""
 
-    constraints = ProtocolConstraints(provider="mock", replay_thinking="never")
+    constraints = ProtocolConstraints(provider="mock")
 
     async def complete(
         self,

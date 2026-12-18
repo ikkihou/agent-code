@@ -17,7 +17,7 @@ from ..llm import (
 from ..llm.types import (
     assistant_message,
     calls_from_blocks,
-    default_convert_to_llm,
+    convert_to_llm,
     make_text_block,
     make_tool_use_block,
     set_provenance,
@@ -32,6 +32,7 @@ from .events import (
     MessageUpdate,
     TurnEnd,
     TurnStart,
+    emit_event,
 )
 from .tools import (
     AfterToolCallFn,
@@ -40,6 +41,7 @@ from .tools import (
     ToolContext,
     ToolExecutionMode,
     ToolRegistry,
+    call_with_optional_signal,
     execute_tool_call_batch,
     fail_truncated_tool_call_batch,
 )
@@ -149,7 +151,7 @@ class AgentLoopConfig:
     convert_to_llm: Callable[
         [Sequence[Mapping[str, Any]]],
         list[dict[str, Any]] | Awaitable[list[dict[str, Any]]],
-    ] = default_convert_to_llm
+    ] = convert_to_llm
     transform_context: (
         Callable[
             [list[dict[str, Any]], CancellationSignal | None],
@@ -196,41 +198,8 @@ def _tools_list(tools: ToolRegistry | Sequence[Tool]) -> list[Tool]:
     return list(tools)
 
 
-async def _emit(emit: AgentEventSink | None, event: Any) -> None:
-    if emit is None:
-        return
-    res = emit(event)
-    if inspect.isawaitable(res):
-        await res
-
-
 async def _call_maybe_async(fn: Callable[..., Any], *args: Any) -> Any:
     res = fn(*args)
-    if inspect.isawaitable(res):
-        return await res
-    return res
-
-
-async def _call_with_optional_signal(
-    fn: Callable[..., Any],
-    arg: Any,
-    signal: CancellationSignal | None,
-) -> Any:
-    try:
-        sig = inspect.signature(fn)
-    except ValueError, TypeError:
-        res = fn(arg, signal)
-    else:
-        params = [
-            p
-            for p in sig.parameters.values()
-            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        ]
-        has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
-        if len(params) >= 2 or has_varargs:
-            res = fn(arg, signal)
-        else:
-            res = fn(arg)
     if inspect.isawaitable(res):
         return await res
     return res
@@ -301,11 +270,11 @@ async def run_agent_loop(
         system_prompt=context.system_prompt,
     )
 
-    await _emit(emit, AgentStart())
-    await _emit(emit, TurnStart())
+    await emit_event(emit, AgentStart())
+    await emit_event(emit, TurnStart())
     for message in initial_messages:
-        await _emit(emit, MessageStart(message=message))
-        await _emit(emit, MessageEnd(message=message))
+        await emit_event(emit, MessageStart(message=message))
+        await emit_event(emit, MessageEnd(message=message))
 
     await _run_loop(current_context, new_messages, config, signal, emit, stream_fn)
     context.messages = current_context.messages
@@ -334,8 +303,8 @@ async def run_agent_loop_continue(
         system_prompt=context.system_prompt,
     )
 
-    await _emit(emit, AgentStart())
-    await _emit(emit, TurnStart())
+    await emit_event(emit, AgentStart())
+    await emit_event(emit, TurnStart())
 
     await _run_loop(current_context, new_messages, config, signal, emit, stream_fn)
     context.messages = current_context.messages
@@ -352,7 +321,7 @@ async def _stream_assistant_step(
     """Transform and convert messages, consume ``stream_fn``, and emit message lifecycle events."""
     messages = context.messages
     if config.transform_context is not None:
-        messages = await _call_with_optional_signal(config.transform_context, messages, signal)
+        messages = await call_with_optional_signal(config.transform_context, messages, signal)
 
     llm_messages = await _call_maybe_async(config.convert_to_llm, messages)
 
@@ -371,10 +340,10 @@ async def _stream_assistant_step(
             if event.type == "text_delta" and event.text:
                 if not started:
                     started = True
-                    await _emit(emit, MessageStart(message=dict(partial_msg)))
+                    await emit_event(emit, MessageStart(message=dict(partial_msg)))
                 streamed_parts.append(event.text)
                 partial_msg["content"] = "".join(streamed_parts)
-                await _emit(
+                await emit_event(
                     emit,
                     MessageUpdate(
                         message=dict(partial_msg),
@@ -385,8 +354,8 @@ async def _stream_assistant_step(
             elif event.type == "thinking_delta" and event.text:
                 if not started:
                     started = True
-                    await _emit(emit, MessageStart(message=dict(partial_msg)))
-                await _emit(
+                    await emit_event(emit, MessageStart(message=dict(partial_msg)))
+                await emit_event(
                     emit,
                     MessageUpdate(
                         message=dict(partial_msg),
@@ -422,8 +391,8 @@ async def _stream_assistant_step(
         final_msg["stop_reason"] = response.stop_reason
 
     if not started:
-        await _emit(emit, MessageStart(message=dict(final_msg)))
-    await _emit(emit, MessageEnd(message=final_msg))
+        await emit_event(emit, MessageStart(message=dict(final_msg)))
+    await emit_event(emit, MessageEnd(message=final_msg))
     return final_msg, response, streamed_parts, False
 
 
@@ -453,7 +422,7 @@ async def _run_loop(
 
         while has_more_tool_calls or len(pending_messages) > 0:
             if step_limit is not None and step_count >= step_limit:
-                await _emit(emit, AgentEnd(messages=new_messages))
+                await emit_event(emit, AgentEnd(messages=new_messages))
                 return
 
             prepared_messages: list[dict[str, Any]] = []
@@ -477,12 +446,12 @@ async def _run_loop(
                     pending_messages = list(
                         await _call_maybe_async(config.get_steering_messages) or []
                     )
-                await _emit(emit, TurnStart())
+                await emit_event(emit, TurnStart())
 
             for message in [*prepared_messages, *pending_messages]:
                 msg_copy = dict(message)
-                await _emit(emit, MessageStart(message=msg_copy))
-                await _emit(emit, MessageEnd(message=msg_copy))
+                await emit_event(emit, MessageStart(message=msg_copy))
+                await emit_event(emit, MessageEnd(message=msg_copy))
                 current_context.messages.append(msg_copy)
                 new_messages.append(msg_copy)
             pending_messages = []
@@ -504,17 +473,17 @@ async def _run_loop(
                     aborted=True,
                 )
                 if config.finish_turn is not None:
-                    await _call_with_optional_signal(
+                    await call_with_optional_signal(
                         config.finish_turn, last_completed_turn, signal
                     )
-                await _emit(emit, TurnEnd(message=aborted_msg, tool_results=[]))
-                await _emit(emit, AgentEnd(messages=new_messages))
+                await emit_event(emit, TurnEnd(message=aborted_msg, tool_results=[]))
+                await emit_event(emit, AgentEnd(messages=new_messages))
                 return
 
             step_count += 1
 
             if config.prepare_request is not None:
-                raw_req_update = await _call_with_optional_signal(
+                raw_req_update = await call_with_optional_signal(
                     config.prepare_request,
                     PrepareRequestContext(
                         context=current_context,
@@ -556,11 +525,11 @@ async def _run_loop(
                     aborted=True,
                 )
                 if config.finish_turn is not None:
-                    await _call_with_optional_signal(
+                    await call_with_optional_signal(
                         config.finish_turn, last_completed_turn, signal
                     )
-                await _emit(emit, TurnEnd(message=assistant_msg, tool_results=[]))
-                await _emit(emit, AgentEnd(messages=new_messages))
+                await emit_event(emit, TurnEnd(message=assistant_msg, tool_results=[]))
+                await emit_event(emit, AgentEnd(messages=new_messages))
                 return
 
             current_context.messages.append(assistant_msg)
@@ -578,11 +547,11 @@ async def _run_loop(
                     aborted=assistant_msg.get("stop_reason") == "aborted",
                 )
                 if config.finish_turn is not None:
-                    await _call_with_optional_signal(
+                    await call_with_optional_signal(
                         config.finish_turn, last_completed_turn, signal
                     )
-                await _emit(emit, TurnEnd(message=assistant_msg, tool_results=[]))
-                await _emit(emit, AgentEnd(messages=new_messages))
+                await emit_event(emit, TurnEnd(message=assistant_msg, tool_results=[]))
+                await emit_event(emit, AgentEnd(messages=new_messages))
                 return
 
             tool_calls = (
@@ -634,7 +603,7 @@ async def _run_loop(
             )
             decision: AgentTurnDecision | None = None
             if config.finish_turn is not None:
-                raw_decision = await _call_with_optional_signal(
+                raw_decision = await call_with_optional_signal(
                     config.finish_turn, last_completed_turn, signal
                 )
                 decision = _coerce_turn_decision(raw_decision)
@@ -642,15 +611,15 @@ async def _run_loop(
             if decision is not None and decision.action == "end" and decision.messages:
                 for msg in decision.messages:
                     msg_copy = dict(msg)
-                    await _emit(emit, MessageStart(message=msg_copy))
-                    await _emit(emit, MessageEnd(message=msg_copy))
+                    await emit_event(emit, MessageStart(message=msg_copy))
+                    await emit_event(emit, MessageEnd(message=msg_copy))
                     current_context.messages.append(msg_copy)
                     new_messages.append(msg_copy)
 
-            await _emit(emit, TurnEnd(message=assistant_msg, tool_results=tool_results))
+            await emit_event(emit, TurnEnd(message=assistant_msg, tool_results=tool_results))
 
             if decision is not None and decision.action == "end":
-                await _emit(emit, AgentEnd(messages=new_messages))
+                await emit_event(emit, AgentEnd(messages=new_messages))
                 return
 
             explicit_continuation = decision is not None and decision.action == "continue"
@@ -683,4 +652,4 @@ async def _run_loop(
 
         break
 
-    await _emit(emit, AgentEnd(messages=new_messages))
+    await emit_event(emit, AgentEnd(messages=new_messages))

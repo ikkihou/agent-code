@@ -120,7 +120,6 @@ class PromptInput(TextArea):
         """Update the CSS border class, border title, and placeholder for the permission mode."""
         new_class = _MODE_CLASSES.get(mode, "mode-default")
         self.border_title = _MODE_TITLES.get(mode, _MODE_TITLES["default"])
-        self.border_subtitle = _PROMPT_SUBTITLE
         self.placeholder = _MODE_PLACEHOLDERS.get(mode, _MODE_PLACEHOLDERS["default"])
         if self._mode_class == new_class:
             return

@@ -116,11 +116,11 @@ def check_bash_permission(args: dict[str, Any], _cwd: Path) -> PermissionDecisio
     return None
 
 
-def decide_permission(request: PermissionRequest, tool: Any = None) -> PermissionDecision:
+def decide_permission(request: PermissionRequest) -> PermissionDecision:
     """Evaluate a tool call against the active permission mode using tool metadata."""
     tool_name = request.tool_name
     mode = request.mode
-    effective_tool = tool if tool is not None else request.tool
+    effective_tool = request.tool
 
     is_read_only = (
         bool(getattr(effective_tool, "is_read_only", False)) or tool_name in _READONLY_TOOLS

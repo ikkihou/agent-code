@@ -25,6 +25,7 @@ from .core.tools import (
     Tool,
     ToolContext,
     ToolRegistry,
+    lookup_tool,
     outcome_to_tool_result_message,
     partition_tool_calls,
     run_tool_call,
@@ -45,7 +46,6 @@ from .wire import CommandPreview, DiffPreview, Line, ToolCallCompleted, ToolCall
 
 DIFF_PROMPT_MAX_LINES = 30
 CALL_DETAIL_MAX_CHARS = 8000
-TOOL_ERROR_MAX_CHARS = 2000
 
 
 @dataclass(frozen=True)
@@ -401,9 +401,7 @@ def _find_plan_boundary_call_id(
 ) -> str | None:
     """Return the call ID of the first tool in ``calls`` marked with ``plan_boundary=True``."""
     for call in calls:
-        tool = tools.get(call.name) if isinstance(tools, ToolRegistry) else None
-        if tool is None and not isinstance(tools, ToolRegistry):
-            tool = next((t for t in tools if t.name == call.name), None)
+        tool = lookup_tool(tools, call.name)
         if resolve_tool_policy(tool, call.name).plan_boundary:
             return call.id
     return None
@@ -423,9 +421,7 @@ def make_product_tool_hooks(
     ) -> BeforeToolCallResult | None:
         call = before_ctx.tool_call
         args = before_ctx.args
-        tool = tools.get(call.name) if isinstance(tools, ToolRegistry) else None
-        if tool is None and not isinstance(tools, ToolRegistry):
-            tool = next((t for t in tools if t.name == call.name), None)
+        tool = lookup_tool(tools, call.name)
         policy = resolve_tool_policy(tool, call.name)
 
         if state.permission_mode == "plan":
@@ -721,7 +717,6 @@ __all__ = [
     "CALL_DETAIL_MAX_CHARS",
     "DIFF_PROMPT_MAX_LINES",
     "EditPreview",
-    "TOOL_ERROR_MAX_CHARS",
     "ToolPolicy",
     "_truncate_diff",
     "apply_default_policy",

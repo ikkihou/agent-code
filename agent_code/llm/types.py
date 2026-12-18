@@ -11,7 +11,6 @@ than a content block stuffed into a user message.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, TypedDict
@@ -225,11 +224,6 @@ def convert_to_llm(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
     return converted
 
 
-def default_convert_to_llm(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Default ``convert_to_llm`` implementation for the core agent loop."""
-    return convert_to_llm(messages)
-
-
 def content_blocks(message: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Extract dict content blocks from a message; plain-text content returns empty."""
     content = message.get("content")
@@ -332,11 +326,6 @@ def tool_result_text(message: Mapping[str, Any]) -> str:
     return "" if content is None else str(content)
 
 
-def thinking_blocks(message: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Return all ``thinking`` blocks in a message."""
-    return [b for b in content_blocks(message) if b.get("type") == "thinking"]
-
-
 def text_from_message(message: Mapping[str, Any]) -> str:
     """Join all ``text`` block contents of a message (or return its string content)."""
     content = message.get("content")
@@ -411,14 +400,6 @@ def rename_tool_result_ids(message: Any, mapping: dict[str, str]) -> None:
         old = block.get("tool_use_id")
         if isinstance(old, str) and old in mapping:
             block["tool_use_id"] = mapping[old]
-
-
-# ---- Serialization helpers ----------------------------------------------------
-
-
-def dump_arguments(arguments: dict[str, Any]) -> str:
-    """Serialize tool arguments deterministically for wire transmission."""
-    return json.dumps(arguments, ensure_ascii=False, default=str)
 
 
 # ---- Assistant message provenance ---------------------------------------------

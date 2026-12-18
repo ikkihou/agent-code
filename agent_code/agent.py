@@ -30,7 +30,6 @@ from .core.loop import (
     AgentTurnContext,
     AgentTurnDecision,
     PrepareRequestContext,
-    build_assistant_message,
     run_agent_loop,
 )
 from .fs_safety import SkipPolicy, load_gitignore
@@ -108,15 +107,6 @@ def build_system_prompt(cwd: Path) -> str:
         parts.append(f"<project-memory>\n{memory_idx}\n</project-memory>")
 
     return "\n\n".join(parts)
-
-
-def _build_assistant_message(
-    response: ModelResponse,
-    provider: str = "",
-    model: str = "",
-) -> dict[str, Any]:
-    """Convert a ModelResponse into a canonical assistant message dict."""
-    return dict(build_assistant_message(response, provider, model))
 
 
 def _emit_line(text: str, wire: Wire, trace: list[str]) -> None:

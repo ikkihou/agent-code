@@ -10,7 +10,7 @@ from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
 from ...output import OutputChunk, Span
-from ...runtime import PromptRequest, RuntimeState
+from ...runtime import PromptRequest
 from ...theme import style
 from ..chrome.panels import QuestionLine
 from ..transcript.live import LiveArea, cap_preview_lines
@@ -104,13 +104,11 @@ class ApprovalController:
 
     def __init__(
         self,
-        state: RuntimeState,
         live: LiveArea,
         question_line: QuestionLine,
         menu: OptionList,
-        on_change: Callable[[OutputChunk | None], None],
+        on_change: Callable[[], None],
     ) -> None:
-        self._state = state
         self._live = live
         self._question_line = question_line
         self._menu = menu
@@ -156,7 +154,7 @@ class ApprovalController:
         self._question_line.update(
             Text(format_prompt_question(request), style=style("prompt.question.line"))
         )
-        self._on_change(None)
+        self._on_change()
 
     def resolve(self, option_index: int) -> None:
         """Settle the active prompt with ``option_index`` and restore the UI state.
@@ -172,7 +170,7 @@ class ApprovalController:
         self._live.turn_active = pending.was_turn_active
         self._menu.display = False
         self._question_line.update(Text())
-        self._on_change(None)
+        self._on_change()
         pending.on_resolve(option_index)
 
     def handle_key(self, key: str) -> bool:
