@@ -30,6 +30,7 @@ from ..types import ToolCall, content_blocks, text_from_message, tool_result_tex
 from ..validation import parse_tool_arguments
 from ._retry import send_with_retry
 from ._sse import iter_sse_events, openai_done
+from ._usage import safe_int
 
 _CONNECT_TIMEOUT_S = 10.0
 _READ_TIMEOUT_S = 600.0
@@ -183,11 +184,14 @@ class OpenAIResponsesProvider:
     # ---- response conversion -------------------------------------------------
 
     def _usage(self, raw: dict[str, Any] | None) -> TokenUsage | None:
-        if not raw:
+        if not isinstance(raw, dict) or not raw:
             return None
-        input_tokens = int(raw.get("input_tokens") or 0)
-        output_tokens = int(raw.get("output_tokens") or 0)
-        cached = int((raw.get("input_tokens_details") or {}).get("cached_tokens") or 0)
+        input_tokens = safe_int(raw.get("input_tokens"))
+        output_tokens = safe_int(raw.get("output_tokens"))
+        details = raw.get("input_tokens_details")
+        if not isinstance(details, dict):
+            details = {}
+        cached = safe_int(details.get("cached_tokens"))
         if not input_tokens and not output_tokens and not cached:
             return None
         return TokenUsage(
@@ -292,7 +296,7 @@ class OpenAIResponsesProvider:
                         elif event_type == "response.output_item.added":
                             item = event.get("item") or {}
                             if item.get("type") == "function_call":
-                                output_index = int(event.get("output_index", 0))
+                                output_index = safe_int(event.get("output_index"), 0)
                                 pending_calls[output_index] = {
                                     "call_id": str(item.get("call_id", "")),
                                     "name": str(item.get("name", "")),
@@ -308,14 +312,14 @@ class OpenAIResponsesProvider:
                                         }
                                     )
                         elif event_type == "response.function_call_arguments.delta":
-                            output_index = int(event.get("output_index", 0))
+                            output_index = safe_int(event.get("output_index"), 0)
                             arguments_acc.setdefault(output_index, []).append(
                                 str(event.get("delta", ""))
                             )
                         elif event_type == "response.output_item.done":
                             item = event.get("item") or {}
                             if item.get("type") == "function_call":
-                                output_index = int(event.get("output_index", 0))
+                                output_index = safe_int(event.get("output_index"), 0)
                                 pending = pending_calls.pop(
                                     output_index,
                                     {

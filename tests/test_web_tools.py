@@ -6,6 +6,7 @@ directly with IP literals and a monkeypatched resolver -- never real DNS or HTTP
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from agent_code.tools import web as web_module
@@ -70,6 +71,81 @@ async def test_web_fetch_returns_clear_error_for_private_url(tmp_path) -> None:
     out = await web_fetch({"url": "http://127.0.0.1/"}, ToolContext(cwd=tmp_path))
     assert out.startswith("error:")
     assert "127.0.0.1" in out
+
+
+async def test_web_fetch_blocks_redirect_to_private_address(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_code.tools import ToolContext
+
+    async def _fake_resolve(host: str, signal: object = None) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(web_module, "_resolve_host", _fake_resolve)
+
+    calls: list[str] = []
+
+    class _RedirectingClient:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "_RedirectingClient":
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            pass
+
+        async def get(self, url: str, **kwargs: object) -> httpx.Response:
+            calls.append(url)
+            request = httpx.Request("GET", url)
+            return httpx.Response(
+                302,
+                headers={"location": "http://169.254.169.254/latest/meta-data/"},
+                request=request,
+            )
+
+    monkeypatch.setattr(web_module.httpx, "AsyncClient", _RedirectingClient)
+    out = await web_fetch({"url": "https://example.com/"}, ToolContext(cwd=tmp_path))
+    assert out.startswith("error:")
+    assert "169.254.169.254" in out
+    assert calls == ["https://example.com/"]
+
+
+async def test_http_get_follows_redirect_after_revalidating_target(monkeypatch) -> None:
+    from agent_code.tools.web import _http_get_with_abort
+
+    async def _fake_resolve(host: str, signal: object = None) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(web_module, "_resolve_host", _fake_resolve)
+
+    calls: list[str] = []
+
+    class _FakeClient:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "_FakeClient":
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            pass
+
+        async def get(self, url: str, **kwargs: object) -> httpx.Response:
+            calls.append(url)
+            request = httpx.Request("GET", url)
+            if len(calls) == 1:
+                return httpx.Response(
+                    302, headers={"location": "/final"}, request=request
+                )
+            return httpx.Response(200, text="ok", request=request)
+
+    monkeypatch.setattr(web_module.httpx, "AsyncClient", _FakeClient)
+    resp = await _http_get_with_abort(
+        "https://example.com/start", headers={}, timeout=5.0
+    )
+    assert resp.text == "ok"
+    assert calls == ["https://example.com/start", "https://example.com/final"]
 
 
 async def test_web_fetch_aborts_promptly_when_abort_event_is_set(

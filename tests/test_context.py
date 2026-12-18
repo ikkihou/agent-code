@@ -87,6 +87,21 @@ def test_model_response_without_usage_is_none() -> None:
     assert _to_model_response(raw).usage is None
 
 
+def test_model_response_malformed_usage_does_not_raise() -> None:
+    raw = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="hi")],
+        stop_reason="end_turn",
+        usage=SimpleNamespace(
+            input_tokens="not-a-number",
+            output_tokens=None,
+            cache_read_input_tokens="also bad",
+        ),
+    )
+    assert _to_model_response(raw).usage == TokenUsage(
+        input_tokens=0, cache_read_tokens=0, output_tokens=0
+    )
+
+
 async def test_mock_provider_reports_deterministic_usage() -> None:
     messages = [{"role": "user", "content": "x" * 400}]
     response = await MockProvider().complete(messages)

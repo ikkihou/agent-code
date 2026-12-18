@@ -324,6 +324,84 @@ async def test_run_tool_call_validates_before_hooks_and_records_duration_and_upd
     assert hook_calls == ["before:c1", "after:c1", "before:c4"]
 
 
+async def test_hook_raising_type_error_is_not_reinvoked() -> None:
+    """A TypeError raised *inside* a hook must propagate, not be mistaken for arity."""
+    from typing import Any
+
+    from agent_code.core.tools import Tool, run_tool_call
+    from agent_code.llm import ToolCall, ToolResult
+
+    calls: list[str] = []
+
+    async def _run(args: dict[str, Any], _ctx: Any) -> ToolResult:
+        return ToolResult(content="ok")
+
+    async def _before(ctx: Any, _sig: Any = None) -> None:
+        calls.append(ctx.tool_call.id)
+        raise TypeError("boom inside hook")
+
+    tool = Tool(
+        name="echo",
+        description="Echo",
+        run=_run,
+        parameters={
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        },
+    )
+    outcome = await run_tool_call(
+        ToolCall(id="c1", name="echo", arguments={"value": "x"}),
+        tools=[tool],
+        before_tool_call=_before,
+    )
+    assert outcome.is_error
+    assert "boom inside hook" in outcome.result.content
+    assert calls == ["c1"]
+
+
+async def test_pending_async_update_is_cancelled_with_the_tool_call() -> None:
+    """A tool cancelled mid-flight must cancel and await its pending update tasks."""
+    import asyncio
+    from typing import Any
+
+    import pytest
+
+    from agent_code.core.tools import Tool, run_tool_call
+    from agent_code.llm import ToolCall, ToolResult
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _update(_partial: Any) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def _run(args: dict[str, Any], _ctx: Any, on_update: Any = None) -> ToolResult:
+        assert on_update is not None
+        on_update("progress")
+        await started.wait()
+        raise asyncio.CancelledError
+
+    tool = Tool(
+        name="slow",
+        description="Slow",
+        run=_run,
+        parameters={"type": "object", "properties": {}},
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await run_tool_call(
+            ToolCall(id="c1", name="slow", arguments={}),
+            tools=[tool],
+            on_update=_update,
+        )
+    assert cancelled.is_set()
+
+
 async def test_run_tool_call_prepare_arguments_and_after_tool_call_overrides() -> None:
     from typing import Any
 

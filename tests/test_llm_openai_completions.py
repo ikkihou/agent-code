@@ -85,6 +85,21 @@ async def test_sse_stops_on_signal() -> None:
 TOOL = type("Tool", (), {"name": "bash", "description": "Run a command", "parameters": {}})()
 
 
+def test_usage_parser_ignores_malformed_fields() -> None:
+    provider = OpenAICompletionsProvider(model="gpt-test", api_key="k")
+    usage = provider._usage(
+        {
+            "prompt_tokens": "bad",
+            "completion_tokens": 7,
+            "prompt_tokens_details": "not-a-dict",
+        }
+    )
+    assert usage is not None
+    assert usage.input_tokens == 0
+    assert usage.output_tokens == 7
+    assert usage.cache_read_tokens == 0
+
+
 def test_request_system_and_plain_text() -> None:
     provider = OpenAICompletionsProvider(model="gpt-test", api_key="k")
     payload = provider._build_request(

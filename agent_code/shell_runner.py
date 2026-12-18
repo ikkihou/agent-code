@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import locale
 import os
+import shutil
 import signal as signal_mod
 import subprocess
 import uuid
@@ -28,6 +30,54 @@ _POLL_INTERVAL_S = 0.05
 # Fire-and-forget tasks are kept referenced until they finish: an unreferenced task can
 # be garbage-collected mid-flight.
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _child_env(base: dict[str, str]) -> dict[str, str]:
+    """Return the minimal environment plus Windows-essential system variables."""
+    if os.name != "nt":
+        return base
+    env = dict(base)
+    for key in ("SystemRoot", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP", "WINDIR"):
+        value = os.environ.get(key)
+        if value and key not in env:
+            env[key] = value
+    return env
+
+
+async def _spawn_shell_process(
+    command: str,
+    cwd: Path,
+    *,
+    env: dict[str, str],
+    **kwargs: Any,
+) -> asyncio.subprocess.Process:
+    """Spawn ``command`` in a shell (bash when available, else cmd.exe on Windows)."""
+    if os.name != "nt":
+        return await asyncio.create_subprocess_exec(
+            "/bin/bash",
+            "-c",
+            command,
+            cwd=str(cwd),
+            env=env,
+            start_new_session=True,
+            **kwargs,
+        )
+    bash = shutil.which("bash")
+    if bash:
+        return await asyncio.create_subprocess_exec(
+            bash,
+            "-c",
+            command,
+            cwd=str(cwd),
+            env=env,
+            **kwargs,
+        )
+    return await asyncio.create_subprocess_shell(
+        command,
+        cwd=str(cwd),
+        env=env,
+        **kwargs,
+    )
 
 
 def _spawn_background(coro: Any) -> None:
@@ -107,16 +157,13 @@ async def run_cancellable_subprocess(
     if signal is not None and signal.is_set():
         return SubprocessOutcome(returncode=-1, stdout=b"", stderr=b"", aborted=True)
 
-    proc = await asyncio.create_subprocess_exec(
-        "/bin/bash" if os.name != "nt" else "bash",
-        "-c",
+    proc = await _spawn_shell_process(
         command,
-        cwd=str(cwd),
-        env=env,
+        cwd,
+        env=_child_env(env),
         stdin=asyncio.subprocess.PIPE if input_bytes is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        start_new_session=(os.name != "nt"),
     )
     communicate = asyncio.ensure_future(proc.communicate(input=input_bytes))
     watchers: list[asyncio.Future[None]] = []
@@ -133,10 +180,9 @@ async def run_cancellable_subprocess(
         if communicate not in done:
             _kill_process_tree(proc)
             try:
-                stdout_b, stderr_b = await asyncio.wait_for(communicate, timeout=0.5)
+                await asyncio.wait_for(communicate, timeout=0.5)
             except (asyncio.TimeoutError, OSError, ValueError):
                 communicate.cancel()
-                stdout_b, stderr_b = b"", b""
             if aborted:
                 return SubprocessOutcome(returncode=-1, stdout=b"", stderr=b"", aborted=True)
             return SubprocessOutcome(
@@ -154,8 +200,17 @@ async def run_cancellable_subprocess(
         communicate.cancel()
         raise
     finally:
+        leftovers: list[asyncio.Future[Any]] = []
         for watcher in watchers:
-            watcher.cancel()
+            if not watcher.done():
+                watcher.cancel()
+                leftovers.append(watcher)
+        if not communicate.done():
+            communicate.cancel()
+            leftovers.append(communicate)
+        if leftovers:
+            with contextlib.suppress(BaseException):
+                await asyncio.gather(*leftovers, return_exceptions=True)
 
 
 async def run_sync(
@@ -205,16 +260,13 @@ async def start_background(command: str, cwd: Path) -> dict[str, Any]:
     out_f = out_path.open("wb")
     err_f = err_path.open("wb")
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "/bin/bash" if os.name != "nt" else "bash",
-            "-c",
+        proc = await _spawn_shell_process(
             command,
-            cwd=str(cwd),
-            env=MINIMAL_ENV,
+            cwd,
+            env=_child_env(MINIMAL_ENV),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=out_f,
             stderr=err_f,
-            start_new_session=(os.name != "nt"),
         )
     except BaseException:
         out_f.close()

@@ -28,6 +28,7 @@ from agent_code.llm.registry import (
 def _isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[Path, None, None]:
     """Point HOME at an empty dir and clear the settings cache for every test."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     reset_settings_cache()
     yield tmp_path
     reset_settings_cache()

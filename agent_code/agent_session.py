@@ -207,9 +207,6 @@ class AgentSession:
                 self.emit_wire([TurnStarted()])
                 prompt_text = job
             await self.run_turn(prompt_text, wire)
-        except asyncio.CancelledError:
-            self.emit_wire([TurnEnded()])
-            raise
         except Exception as exc:
             detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             self.emit_wire([Line(f"[error] {exc}\n{detail}")])

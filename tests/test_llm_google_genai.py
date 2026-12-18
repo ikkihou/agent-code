@@ -27,6 +27,20 @@ def _patch_send(fake: Any) -> None:
     setattr(httpx.AsyncClient, "send", fake)
 
 
+def test_usage_parser_ignores_malformed_fields() -> None:
+    provider = GoogleGenAIProvider(model="gemini-test", api_key="k")
+    usage = provider._usage(
+        {
+            "promptTokenCount": "bad",
+            "thoughtsTokenCount": None,
+            "candidatesTokenCount": 7,
+        }
+    )
+    assert usage is not None
+    assert usage.input_tokens == 0
+    assert usage.output_tokens == 7
+
+
 def test_request_system_instruction_and_role_mapping() -> None:
     provider = GoogleGenAIProvider(model="gemini-test", api_key="k")
     payload = provider._build_request(

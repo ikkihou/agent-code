@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import re
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import html2text
 import httpx
@@ -23,6 +24,7 @@ WEB_FETCH_TIMEOUT_S = 30.0
 WEB_SEARCH_TIMEOUT_S = 15.0
 DNS_TIMEOUT_S = 3.0
 _POLL_INTERVAL_S = 0.05
+_MAX_REDIRECTS = 5
 
 _BLOCKED_HOSTNAMES: frozenset[str] = frozenset({"localhost", "metadata.google.internal"})
 
@@ -75,9 +77,16 @@ async def _resolve_host(host: str, signal: CancellationSignal | None = None) -> 
     except (OSError, UnicodeError) as exc:
         raise ValueError(f"could not resolve host: {host}") from exc
     finally:
-        lookup.cancel()
-        if watcher is not None:
+        leftovers: list[asyncio.Future[Any]] = []
+        if not lookup.done():
+            lookup.cancel()
+            leftovers.append(lookup)
+        if watcher is not None and not watcher.done():
             watcher.cancel()
+            leftovers.append(watcher)
+        if leftovers:
+            with contextlib.suppress(BaseException):
+                await asyncio.gather(*leftovers, return_exceptions=True)
 
 
 async def _validate_url(url: str, signal: CancellationSignal | None = None) -> None:
@@ -113,6 +122,45 @@ async def _validate_url(url: str, signal: CancellationSignal | None = None) -> N
             raise ValueError(f"url resolves to a private address: {address}")
 
 
+async def _get_once_with_abort(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict[str, str],
+    params: dict[str, str] | None,
+    signal: CancellationSignal | None,
+) -> httpx.Response:
+    """Perform one HTTP GET (no redirect following), aborting stalled reads by polling ``signal``."""
+    get_task = asyncio.ensure_future(client.get(url, headers=headers, params=params))
+    watcher: asyncio.Future[None] | None = None
+    if signal is not None:
+
+        async def _poll_abort() -> None:
+            while not signal.is_set():
+                await asyncio.sleep(_POLL_INTERVAL_S)
+
+        watcher = asyncio.ensure_future(_poll_abort())
+    try:
+        done, _ = await asyncio.wait(
+            [get_task, *(w for w in (watcher,) if w is not None)],
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if signal is not None and signal.is_set():
+            raise ValueError("request interrupted by user")
+        return get_task.result()
+    finally:
+        leftovers: list[asyncio.Future[Any]] = []
+        if not get_task.done():
+            get_task.cancel()
+            leftovers.append(get_task)
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
+            leftovers.append(watcher)
+        if leftovers:
+            with contextlib.suppress(BaseException):
+                await asyncio.gather(*leftovers, return_exceptions=True)
+
+
 async def _http_get_with_abort(
     url: str,
     *,
@@ -121,36 +169,37 @@ async def _http_get_with_abort(
     params: dict[str, str] | None = None,
     signal: CancellationSignal | None = None,
 ) -> httpx.Response:
-    """Perform an HTTP GET request, aborting stalled reads within one poll interval."""
+    """Perform an HTTP GET, validating every redirect target against the SSRF guard."""
     if signal is not None and signal.is_set():
         raise ValueError("request interrupted by user")
 
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        get_task = asyncio.ensure_future(
-            client.get(url, headers=headers, params=params)
-        )
-        watcher: asyncio.Future[None] | None = None
-        if signal is not None:
-
-            async def _poll_abort() -> None:
-                while not signal.is_set():
-                    await asyncio.sleep(_POLL_INTERVAL_S)
-
-            watcher = asyncio.ensure_future(_poll_abort())
-        try:
-            done, _ = await asyncio.wait(
-                [get_task, *(w for w in (watcher,) if w is not None)],
-                return_when=asyncio.FIRST_COMPLETED,
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        current_url = url
+        current_params = params
+        for redirect_count in range(_MAX_REDIRECTS + 1):
+            response = await _get_once_with_abort(
+                client,
+                current_url,
+                headers=headers,
+                params=current_params,
+                signal=signal,
             )
-            if signal is not None and signal.is_set():
-                raise ValueError("request interrupted by user")
-            resp = get_task.result()
-            resp.raise_for_status()
-            return resp
-        finally:
-            get_task.cancel()
-            if watcher is not None:
-                watcher.cancel()
+            if response.is_redirect:
+                location = response.headers.get("location")
+                if not location:
+                    response.raise_for_status()
+                    return response
+                next_url = urljoin(str(response.url), location)
+                await response.aclose()
+                if redirect_count >= _MAX_REDIRECTS:
+                    raise ValueError("too many redirects")
+                await _validate_url(next_url, signal=signal)
+                current_url = next_url
+                current_params = None
+                continue
+            response.raise_for_status()
+            return response
+        raise ValueError("too many redirects")
 
 
 def _html_to_markdown(html: str) -> str:

@@ -11,7 +11,7 @@ registry from settings.json; the adapter takes them as constructor arguments.
 from __future__ import annotations
 
 import asyncio
-import os
+import contextlib
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
@@ -29,6 +29,7 @@ from ..base import (
 from ..transform import ProtocolConstraints
 from ..types import ToolCall, make_tool_result_block, text_from_message, tool_result_text
 from ..validation import coerce_tool_arguments, parse_tool_arguments
+from ._usage import safe_int
 
 _REQUEST_CONNECT_TIMEOUT_S = 10.0
 _REQUEST_READ_TIMEOUT_S = 600.0
@@ -74,9 +75,9 @@ def _to_token_usage(response: Any) -> TokenUsage | None:
         return None
 
     return TokenUsage(
-        input_tokens=int(input_tokens or 0),
-        cache_read_tokens=int(cache_read_tokens or 0),
-        output_tokens=int(output_tokens or 0),
+        input_tokens=safe_int(input_tokens),
+        cache_read_tokens=safe_int(cache_read_tokens),
+        output_tokens=safe_int(output_tokens),
     )
 
 
@@ -137,7 +138,7 @@ def _input_json_delta(event: Any) -> tuple[int, str] | None:
     delta = event.delta
     if getattr(delta, "type", None) != "input_json_delta":
         return None
-    return int(event.index), str(delta.partial_json)
+    return safe_int(event.index), str(delta.partial_json)
 
 
 def _translate_sdk_delta(event: Any) -> ModelStreamEvent | None:
@@ -156,9 +157,8 @@ class AnthropicProvider:
     """Anthropic-compatible streaming model provider.
 
     Auth and endpoint come from the caller (the registry resolves settings.json);
-    the adapter itself only takes the resolved values. A ``base_url`` of None
-    falls back to ``ANTHROPIC_BASE_URL`` in the process environment, else the
-    DeepSeek Anthropic-compatible endpoint.
+    the adapter itself only takes the resolved values. An empty ``base_url`` falls
+    back to the DeepSeek Anthropic-compatible endpoint.
     """
 
     constraints = ProtocolConstraints(
@@ -182,11 +182,7 @@ class AnthropicProvider:
         self.model = model
         self.max_tokens = max_tokens
         self.thinking_budget = thinking_budget
-        self.base_url = (
-            base_url
-            or os.environ.get("ANTHROPIC_BASE_URL")
-            or "https://api.deepseek.com/anthropic"
-        )
+        self.base_url = base_url or "https://api.deepseek.com/anthropic"
         self.client = AsyncAnthropic(
             api_key=api_key,
             base_url=self.base_url,
@@ -297,28 +293,40 @@ class AnthropicProvider:
         raw_tool_inputs: dict[int, str] = {}
         try:
             async with self.client.messages.stream(**kwargs) as stream:
-                pending: asyncio.Future[Any] = asyncio.ensure_future(stream.__anext__())
-                while True:
-                    if signal is not None and signal.is_set():
-                        pending.cancel()
-                        raise ModelRequestAborted()
-                    done, _ = await asyncio.wait({pending}, timeout=_ABORT_POLL_S)
-                    if not done:
-                        continue
-                    try:
-                        event = pending.result()
-                    except StopAsyncIteration:
-                        break
-                    pending = asyncio.ensure_future(stream.__anext__())
+                pending: asyncio.Future[Any] | None = asyncio.ensure_future(
+                    stream.__anext__()
+                )
+                try:
+                    while True:
+                        if pending is None:
+                            break
+                        if signal is not None and signal.is_set():
+                            pending.cancel()
+                            raise ModelRequestAborted()
+                        done, _ = await asyncio.wait({pending}, timeout=_ABORT_POLL_S)
+                        if not done:
+                            continue
+                        try:
+                            event = pending.result()
+                        except StopAsyncIteration:
+                            pending = None
+                            break
+                        pending = asyncio.ensure_future(stream.__anext__())
 
-                    delta = _input_json_delta(event)
-                    if delta is not None:
-                        index, partial_json = delta
-                        raw_tool_inputs[index] = raw_tool_inputs.get(index, "") + partial_json
+                        delta = _input_json_delta(event)
+                        if delta is not None:
+                            index, partial_json = delta
+                            raw_tool_inputs[index] = raw_tool_inputs.get(index, "") + partial_json
 
-                    stream_event = _translate_sdk_delta(event)
-                    if stream_event is not None:
-                        yield stream_event
+                        stream_event = _translate_sdk_delta(event)
+                        if stream_event is not None:
+                            yield stream_event
+                finally:
+                    if pending is not None:
+                        if not pending.done():
+                            pending.cancel()
+                        with contextlib.suppress(BaseException):
+                            await pending
 
                 if signal is not None and signal.is_set():
                     raise ModelRequestAborted()

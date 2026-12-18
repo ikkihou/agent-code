@@ -311,7 +311,7 @@ def test_thread_locks_live_only_in_pure_sync_modules() -> None:
         imports = _resolved_imports(path)
         if "threading" not in imports:
             continue
-        rel = str(path.relative_to(REPO_ROOT))
+        rel = path.relative_to(REPO_ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
         if "threading.Event" in text:
             continue  # abort_event is shared with helper threads; see wire.py note
@@ -518,6 +518,7 @@ def test_llm_config_schema_and_auth_chain(monkeypatch: pytest.MonkeyPatch, tmp_p
     from agent_code.llm.config import ProviderConfig, load_settings, resolve_api_key
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     llm_config.reset_settings_cache()
 
     config_dir = tmp_path / ".config" / "agent-code"

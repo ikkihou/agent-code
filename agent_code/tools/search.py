@@ -10,6 +10,7 @@ from typing import Any
 
 from ..fs_safety import (
     ensure_text_file,
+    read_text_file,
     resolve_in_cwd,
     should_skip,
     truncate_output,
@@ -24,18 +25,22 @@ async def glob(args: dict[str, Any], ctx: ToolContext) -> str:
     if not pattern:
         return "error: missing required argument 'pattern'"
 
-    matches: list[Path] = []
+    matches: list[tuple[Path, float]] = []
     try:
         for path in ctx.cwd.rglob(pattern):
             rel = path.relative_to(ctx.cwd)
             if should_skip(rel, ctx.skip_policy):
                 continue
-            matches.append(path)
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue  # path vanished while walking
+            matches.append((path, mtime))
     except NotImplementedError as exc:
         return f"error: {exc}"
 
-    matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    lines = [str(p.relative_to(ctx.cwd)) for p in matches[:200]]
+    matches.sort(key=lambda item: item[1], reverse=True)
+    lines = [str(p.relative_to(ctx.cwd)) for p, _ in matches[:200]]
     return truncate_output("\n".join(lines) or "(no matches)")
 
 
@@ -95,11 +100,14 @@ async def _grep_ripgrep(
 
 def _relativize_rg_output(stdout: str, cwd: Path) -> str:
     """Strip the ``<cwd>/`` prefix from ripgrep output lines."""
-    cwd_prefix = f"{cwd}/"
-    lines = [
-        line[len(cwd_prefix) :] if line.startswith(cwd_prefix) else line
-        for line in stdout.splitlines()
-    ]
+    cwd_prefixes = (f"{cwd}/", f"{cwd}\\")
+    lines = []
+    for line in stdout.splitlines():
+        for prefix in cwd_prefixes:
+            if line.startswith(prefix):
+                line = line[len(prefix) :]
+                break
+        lines.append(line)
     return "\n".join(lines).strip()
 
 
@@ -135,7 +143,7 @@ def _grep_python(
     for path in candidates:
         try:
             ensure_text_file(path)
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text, _ = read_text_file(path)
         except ValueError, OSError:
             continue
         rel = path.relative_to(ctx.cwd)

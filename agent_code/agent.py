@@ -45,9 +45,11 @@ from .llm import (
 )
 from .llm.transform import _ANTHROPIC_CONSTRAINTS, ProtocolConstraints, transform_messages
 from .llm.types import (
+    calls_from_blocks,
     convert_to_llm,
     custom_message,
     text_from_message,
+    tool_use_blocks,
     user_message,
 )
 from .memory import load_agent_md
@@ -380,38 +382,43 @@ class Agent:
         for tr in turn.tool_results:
             self.budget.add_estimate(estimate_message_tokens(tr))
 
-        tool_calls = list(response.tool_calls) if response and response.tool_calls else []
+        tool_calls = (
+            list(response.tool_calls)
+            if response and response.tool_calls
+            else calls_from_blocks(tool_use_blocks(turn.message))
+        )
         if tool_calls or turn.tool_results:
-            current_sig = _tool_calls_signature(tool_calls)
-            if current_sig == self.last_tool_signature:
-                self.repeat_tool_count += 1
-            else:
-                self.last_tool_signature = current_sig
-                self.repeat_tool_count = 1
+            if tool_calls:
+                current_sig = _tool_calls_signature(tool_calls)
+                if current_sig == self.last_tool_signature:
+                    self.repeat_tool_count += 1
+                else:
+                    self.last_tool_signature = current_sig
+                    self.repeat_tool_count = 1
 
-            if self.repeat_tool_count == _REPEAT_TOOL_WARN_THRESHOLD:
-                warn_msg = dict(
-                    custom_message(
-                        "repeat_tool_warning",
-                        (
-                            "[system reminder] You have invoked the exact same tool call "
-                            f"{self.repeat_tool_count} times in a row. Do not repeat the same call again; "
-                            "try a different approach or provide your final answer."
-                        ),
-                        display=False,
+                if self.repeat_tool_count == _REPEAT_TOOL_WARN_THRESHOLD:
+                    warn_msg = dict(
+                        custom_message(
+                            "repeat_tool_warning",
+                            (
+                                "[system reminder] You have invoked the exact same tool call "
+                                f"{self.repeat_tool_count} times in a row. Do not repeat the same call again; "
+                                "try a different approach or provide your final answer."
+                            ),
+                            display=False,
+                        )
                     )
-                )
-                return AgentTurnDecision(action="continue", messages=[warn_msg])
+                    return AgentTurnDecision(action="continue", messages=[warn_msg])
 
-            if self.repeat_tool_count >= _REPEAT_TOOL_STOP_THRESHOLD:
-                self.final_answer = (
-                    "Agent stopped after repeating the identical tool call "
-                    f"{self.repeat_tool_count} times in a row."
-                )
-                self.stopped_by_repeat = True
-                stop_msg: dict[str, Any] = {"role": "assistant", "content": self.final_answer}
-                _emit_line(f"final: {self.final_answer}", self.wire, self.trace)
-                return AgentTurnDecision(action="end", messages=[stop_msg])
+                if self.repeat_tool_count >= _REPEAT_TOOL_STOP_THRESHOLD:
+                    self.final_answer = (
+                        "Agent stopped after repeating the identical tool call "
+                        f"{self.repeat_tool_count} times in a row."
+                    )
+                    self.stopped_by_repeat = True
+                    stop_msg: dict[str, Any] = {"role": "assistant", "content": self.final_answer}
+                    _emit_line(f"final: {self.final_answer}", self.wire, self.trace)
+                    return AgentTurnDecision(action="end", messages=[stop_msg])
 
             return None
 

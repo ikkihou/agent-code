@@ -116,6 +116,19 @@ def _strip_thinking(message: dict[str, Any]) -> None:
     ]
 
 
+def _needs_rewrite(
+    value: str,
+    pattern: re.Pattern[str],
+    constraints: ProtocolConstraints,
+) -> bool:
+    """Return True when ``value`` violates the protocol id pattern or length limit."""
+    return (
+        not value
+        or not pattern.fullmatch(value)
+        or len(value) > constraints.max_tool_call_id_length
+    )
+
+
 def _normalize_tool_call_ids(
     messages: list[dict[str, Any]],
     constraints: ProtocolConstraints,
@@ -123,19 +136,32 @@ def _normalize_tool_call_ids(
     """Rewrite tool-call ids that violate the protocol pattern; returns the mapping."""
     pattern = re.compile(constraints.tool_call_id_pattern)
     mapping: dict[str, str] = {}
+    taken: set[str] = set()
     for message in messages:
         for block in tool_use_blocks(message):
             old = str(block.get("id", ""))
-            if not old or (
-                pattern.fullmatch(old) and len(old) <= constraints.max_tool_call_id_length
-            ):
+            if old:
+                taken.add(old)
+        for old in tool_result_ids(message):
+            if old:
+                taken.add(old)
+
+    for message in messages:
+        for block in tool_use_blocks(message):
+            old = str(block.get("id", ""))
+            if not old or not _needs_rewrite(old, pattern, constraints):
                 continue
-            mapping.setdefault(old, _make_compliant_id(old, constraints, mapping))
+            if old not in mapping:
+                new_id = _make_compliant_id(old, constraints, mapping, taken)
+                mapping[old] = new_id
+                taken.add(new_id)
         for old in tool_result_ids(message):
             if old in mapping:
                 continue
-            if not pattern.fullmatch(old) or len(old) > constraints.max_tool_call_id_length:
-                mapping.setdefault(old, _make_compliant_id(old, constraints, mapping))
+            if _needs_rewrite(old, pattern, constraints):
+                new_id = _make_compliant_id(old, constraints, mapping, taken)
+                mapping[old] = new_id
+                taken.add(new_id)
     if not mapping:
         return {}
     for message in messages:
@@ -148,15 +174,22 @@ def _make_compliant_id(
     original: str,
     constraints: ProtocolConstraints,
     existing: dict[str, str],
+    taken: set[str],
 ) -> str:
     """Derive a protocol-compliant, collision-free id from an arbitrary original id."""
-    sanitized = re.sub(r"[^a-zA-Z0-9_-]", "_", original)
-    base = sanitized[: constraints.max_tool_call_id_length - 10].lstrip("_-") or "call"
-    candidate = f"{base}_{len(existing):04d}"
-    taken = set(existing.values())
-    while candidate in taken:
-        candidate = f"{candidate}x"
-    return candidate
+    max_len = max(1, constraints.max_tool_call_id_length)
+    sanitized = re.sub(r"[^a-zA-Z0-9_-]", "_", original).lstrip("_-")
+    base = sanitized or "call"
+    counter = len(existing)
+    while True:
+        suffix = f"_{counter:04d}"
+        if len(suffix) >= max_len:
+            candidate = suffix[-max_len:]
+        else:
+            candidate = base[: max_len - len(suffix)] + suffix
+        if candidate not in taken and candidate not in existing.values():
+            return candidate
+        counter += 1
 
 
 def _compensate_orphan_tool_uses(messages: list[dict[str, Any]]) -> None:
@@ -201,15 +234,36 @@ def _merge_consecutive_user_messages(messages: list[dict[str, Any]]) -> None:
     """Merge consecutive user messages so the history alternates strictly."""
     merged: list[dict[str, Any]] = []
     for message in messages:
+        previous = merged[-1] if merged else None
         if (
-            merged
+            previous is not None
             and message.get("role") == "user"
-            and merged[-1].get("role") == "user"
-            and isinstance(message.get("content"), str)
-            and isinstance(merged[-1].get("content"), str)
+            and previous.get("role") == "user"
         ):
-            merged[-1]["content"] = merged[-1]["content"] + "\n\n" + message["content"]
-            continue
+            prev_content = previous.get("content")
+            next_content = message.get("content")
+            if isinstance(prev_content, str) and isinstance(next_content, str):
+                previous["content"] = prev_content + "\n\n" + next_content
+                continue
+            if isinstance(prev_content, str):
+                prev_blocks: list[Any] | None = (
+                    [{"type": "text", "text": prev_content}] if prev_content else []
+                )
+            elif isinstance(prev_content, list):
+                prev_blocks = list(prev_content)
+            else:
+                prev_blocks = None
+            if isinstance(next_content, str):
+                next_blocks: list[Any] | None = (
+                    [{"type": "text", "text": next_content}] if next_content else []
+                )
+            elif isinstance(next_content, list):
+                next_blocks = list(next_content)
+            else:
+                next_blocks = None
+            if prev_blocks is not None and next_blocks is not None:
+                previous["content"] = [*prev_blocks, *next_blocks]
+                continue
         merged.append(message)
     messages[:] = merged
 

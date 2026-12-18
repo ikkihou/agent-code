@@ -95,6 +95,40 @@ class TestIdNormalization:
         assert out[0]["content"][0]["id"] == "toolu_01"
         assert out[1]["tool_call_id"] == "toolu_01"
 
+    def test_rewritten_ids_avoid_existing_valid_ids_and_respect_max_length(self) -> None:
+        constraints = ProtocolConstraints(
+            max_tool_call_id_length=8,
+            supports_consecutive_user_messages=True,
+        )
+        messages = [
+            assistant_message(
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "call bad$1",
+                        "name": "t",
+                        "input": {},
+                    }
+                ]
+            ),
+            tool_result_message("call bad$1", "first", tool_name="t"),
+            assistant_message(
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "call_bad_0000",
+                        "name": "t",
+                        "input": {},
+                    }
+                ]
+            ),
+        ]
+        out = transform_messages(messages, constraints)
+        rewritten = out[0]["content"][0]["id"]
+        assert len(rewritten) <= 8
+        assert rewritten != out[2]["content"][0]["id"]
+        assert out[1]["tool_call_id"] == rewritten
+
 
 class TestOrphanCompensation:
     def test_orphan_tool_use_gets_synthetic_error(self) -> None:
@@ -157,3 +191,13 @@ class TestRoleMerging:
         messages = [user_message("first"), user_message("second")]
         out = transform_messages(messages, NEVER)
         assert len(out) == 2
+
+    def test_consecutive_list_user_messages_are_merged_when_unsupported(self) -> None:
+        constraints = ProtocolConstraints(supports_consecutive_user_messages=False)
+        messages = [
+            user_message([make_text_block("first")]),
+            user_message([make_text_block("second")]),
+        ]
+        out = transform_messages(messages, constraints)
+        assert len(out) == 1
+        assert [b["text"] for b in out[0]["content"]] == ["first", "second"]

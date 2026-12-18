@@ -79,6 +79,14 @@ def test_load_latest_ignores_newer_transcript_sidecar(tmp_path: Path) -> None:
     assert [summary[0] for summary in _session_summaries(tmp_path)] == [session.session_id]
 
 
+def test_load_by_id_rejects_path_traversal(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text('{"role": "user", "content": "secret"}\n', encoding="utf-8")
+    assert Session.load_by_id(tmp_path, "../outside") is None
+    assert Session.load_by_id(tmp_path, "..") is None
+    assert Session.load_by_id(tmp_path, "x/outside") is None
+
+
 def test_history_skips_lines_without_role_or_content(tmp_path: Path) -> None:
     """A non-message record (or garbage line) in a session file must not break resume:
     history skips it instead of raising KeyError."""

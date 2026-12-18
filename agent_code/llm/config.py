@@ -72,17 +72,42 @@ def default_config_path(home: Path | None = None) -> Path:
 
 def _parse_provider(name: str, raw: dict[str, Any]) -> ProviderConfig:
     """Build one ProviderConfig from a raw settings entry."""
-    models = [str(m) for m in raw.get("models", [])]
+    raw_models = raw.get("models")
+    models = (
+        [str(m) for m in raw_models if isinstance(m, (str, int, float))]
+        if isinstance(raw_models, list)
+        else []
+    )
+    try:
+        max_output_tokens = int(raw.get("max_output_tokens", 4096))
+    except (TypeError, ValueError):
+        max_output_tokens = 4096
+    raw_default_model = raw.get("default_model")
+    default_model = (
+        raw_default_model
+        if isinstance(raw_default_model, str) and raw_default_model
+        else (models[0] if models else None)
+    )
+    raw_context_window = raw.get("context_window")
+    context_window: int | None
+    if isinstance(raw_context_window, int) and not isinstance(raw_context_window, bool):
+        context_window = raw_context_window
+    elif isinstance(raw_context_window, str) and raw_context_window.isdigit():
+        context_window = int(raw_context_window)
+    else:
+        context_window = None
+    api_key = raw.get("api_key")
+    api_key_env = raw.get("api_key_env")
     return ProviderConfig(
         name=name,
         protocol=str(raw.get("protocol", "openai-completions")),
         base_url=str(raw.get("base_url", "")),
-        api_key=raw.get("api_key"),
-        api_key_env=raw.get("api_key_env"),
+        api_key=api_key if isinstance(api_key, str) and api_key else None,
+        api_key_env=api_key_env if isinstance(api_key_env, str) and api_key_env else None,
         models=models,
-        default_model=raw.get("default_model") or (models[0] if models else None),
-        context_window=raw.get("context_window"),
-        max_output_tokens=int(raw.get("max_output_tokens", 4096)),
+        default_model=default_model,
+        context_window=context_window,
+        max_output_tokens=max_output_tokens,
     )
 
 

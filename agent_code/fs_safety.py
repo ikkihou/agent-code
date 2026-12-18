@@ -108,6 +108,16 @@ class ReadFileState:
         with self._lock:
             self.entries[path] = (mtime_ns, len(content))
 
+    def contains(self, path: Path) -> bool:
+        """Return True if ``path`` has been recorded in this session."""
+        with self._lock:
+            return path in self.entries
+
+    def snapshot(self, path: Path) -> tuple[int, int] | None:
+        """Return the recorded ``(mtime_ns, char_len)`` for ``path``, if any."""
+        with self._lock:
+            return self.entries.get(path)
+
 
 def resolve_in_cwd(cwd: Path, user_path: str) -> Path:
     """Resolve ``user_path`` relative to ``cwd`` and raise ValueError if it escapes ``cwd``."""
@@ -167,14 +177,14 @@ def load_gitignore(cwd: Path) -> pathspec.PathSpec | None:
 
 def ensure_read_before_edit(state: ReadFileState, path: Path) -> str | None:
     """Return an error string if ``path`` has not been read in this session."""
-    if path not in state.entries:
+    if not state.contains(path):
         return f"error: file has not been read yet. Read {path.name} first before editing."
     return None
 
 
 def check_mtime_conflict(state: ReadFileState, path: Path) -> str | None:
     """Return an error string if ``path`` was modified on disk after it was last read."""
-    entry = state.entries.get(path)
+    entry = state.snapshot(path)
     if entry is None:
         return None
     read_mtime_ns, _ = entry

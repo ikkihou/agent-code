@@ -19,6 +19,7 @@ from agent_code.slash import SlashContext, dispatch_slash
 @pytest.fixture(autouse=True)
 def _isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Generator[None, None, None]:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from agent_code.llm.config import reset_settings_cache
 
     reset_settings_cache()

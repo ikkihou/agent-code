@@ -31,6 +31,7 @@ from ..types import ToolCall, content_blocks, text_from_message, tool_result_tex
 from ..validation import coerce_tool_arguments
 from ._retry import send_with_retry
 from ._sse import iter_sse_events
+from ._usage import safe_int
 
 _CONNECT_TIMEOUT_S = 10.0
 _READ_TIMEOUT_S = 600.0
@@ -180,11 +181,11 @@ class GoogleGenAIProvider:
     # ---- response conversion --------------------------------------------------
 
     def _usage(self, raw: dict[str, Any] | None) -> TokenUsage | None:
-        if not raw:
+        if not isinstance(raw, dict) or not raw:
             return None
-        input_tokens = int(raw.get("promptTokenCount") or 0)
-        thoughts = int(raw.get("thoughtsTokenCount") or 0)
-        output_tokens = int(raw.get("candidatesTokenCount") or 0) + thoughts
+        input_tokens = safe_int(raw.get("promptTokenCount"))
+        thoughts = safe_int(raw.get("thoughtsTokenCount"))
+        output_tokens = safe_int(raw.get("candidatesTokenCount")) + thoughts
         if not input_tokens and not output_tokens:
             return None
         return TokenUsage(

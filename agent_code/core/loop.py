@@ -218,6 +218,9 @@ async def _call_with_optional_signal(
 ) -> Any:
     try:
         sig = inspect.signature(fn)
+    except ValueError, TypeError:
+        res = fn(arg, signal)
+    else:
         params = [
             p
             for p in sig.parameters.values()
@@ -228,8 +231,6 @@ async def _call_with_optional_signal(
             res = fn(arg, signal)
         else:
             res = fn(arg)
-    except ValueError, TypeError:
-        res = fn(arg, signal)
     if inspect.isawaitable(res):
         return await res
     return res

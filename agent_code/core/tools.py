@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -334,6 +335,9 @@ def _coerce_after_result(
 async def _call_hook(fn: Callable[..., Any], context_arg: Any, signal: CancellationSignal | None) -> Any:
     try:
         sig = inspect.signature(fn)
+    except ValueError, TypeError:
+        res = fn(context_arg, signal)
+    else:
         params = [
             p
             for p in sig.parameters.values()
@@ -344,8 +348,6 @@ async def _call_hook(fn: Callable[..., Any], context_arg: Any, signal: Cancellat
             res = fn(context_arg, signal)
         else:
             res = fn(context_arg)
-    except ValueError, TypeError:
-        res = fn(context_arg, signal)
     if inspect.isawaitable(res):
         return await res
     return res
@@ -518,7 +520,7 @@ async def execute_prepared_tool_call(
     on_update: ToolUpdateCallback | None,
 ) -> _ExecutedToolCallOutcome:
     """Execute ``prepared.tool`` measuring ``duration_ms`` with a monotonic clock."""
-    update_tasks: list[Awaitable[Any]] = []
+    update_tasks: list[asyncio.Task[Any]] = []
     accepting_updates = True
     started_at = time.perf_counter()
 
@@ -535,7 +537,18 @@ async def execute_prepared_tool_call(
         )
         maybe_coro = on_update(normalized)
         if inspect.isawaitable(maybe_coro):
-            update_tasks.append(maybe_coro)
+            update_tasks.append(asyncio.ensure_future(maybe_coro))
+
+    async def _settle_updates(*, propagate: bool) -> None:
+        if not update_tasks:
+            return
+        pending_updates = list(update_tasks)
+        results = await asyncio.gather(*pending_updates, return_exceptions=True)
+        update_tasks.clear()
+        if propagate:
+            for item in results:
+                if isinstance(item, Exception):
+                    raise item
 
     try:
         result = await _invoke_tool_handler(
@@ -548,8 +561,7 @@ async def execute_prepared_tool_call(
         )
         duration_ms = _elapsed_ms()
         accepting_updates = False
-        if update_tasks:
-            await asyncio.gather(*update_tasks)
+        await _settle_updates(propagate=True)
 
         if (
             prepared.tool.output_schema is not None
@@ -572,8 +584,7 @@ async def execute_prepared_tool_call(
     except Exception as exc:
         duration_ms = _elapsed_ms()
         accepting_updates = False
-        if update_tasks:
-            await asyncio.gather(*update_tasks)
+        await _settle_updates(propagate=False)
         err_msg = str(exc) if isinstance(exc, ToolArgumentError) else format_exception_error(exc)
         return _ExecutedToolCallOutcome(
             result=_error_tool_result(
@@ -586,6 +597,13 @@ async def execute_prepared_tool_call(
         )
     finally:
         accepting_updates = False
+        if update_tasks:
+            for task in update_tasks:
+                if not task.done():
+                    task.cancel()
+            with contextlib.suppress(BaseException):
+                await asyncio.gather(*update_tasks, return_exceptions=True)
+            update_tasks.clear()
 
 
 async def finalize_executed_tool_call(

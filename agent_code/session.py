@@ -242,17 +242,35 @@ class Session:
     def load_latest(cls, cwd: Path) -> Session | None:
         """Load the most recently modified session under ``cwd``, or None if none exists."""
         sessions_dir = _session_dir(cwd)
-        jsonl_files = [path for path in sessions_dir.glob("*.jsonl") if _is_session_file(path)]
-        if not jsonl_files:
+        latest: Path | None = None
+        latest_mtime = float("-inf")
+        for path in sessions_dir.rglob("*.jsonl"):
+            if not _is_session_file(path):
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue  # session vanished mid-scan
+            if mtime > latest_mtime:
+                latest_mtime = mtime
+                latest = path
+        if latest is None:
             return None
-        latest = max(jsonl_files, key=lambda p: p.stat().st_mtime)
         return cls(cwd=cwd, session_id=latest.stem, file_path=latest, resumed=True)
 
     @classmethod
     def load_by_id(cls, cwd: Path, session_id: str) -> Session | None:
         """Load a session by ID under ``cwd``, or None if its file does not exist."""
+        if (
+            not session_id
+            or session_id in (".", "..")
+            or "/" in session_id
+            or "\\" in session_id
+            or session_id.endswith(".transcript")
+        ):
+            return None
         file_path = _session_dir(cwd) / f"{session_id}.jsonl"
-        if not file_path.exists():
+        if not file_path.is_file():
             return None
         return cls(cwd=cwd, session_id=session_id, file_path=file_path, resumed=True)
 
@@ -284,7 +302,11 @@ class Session:
                 return None
 
             latest: dict[str, str] | None = None
-            for line in self.file_path.read_text(encoding="utf-8").splitlines():
+            try:
+                text = self.file_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+            for line in text.splitlines():
                 line = line.strip()
                 if not line:
                     continue
@@ -327,7 +349,11 @@ class Session:
                 return []
 
             messages: list[dict[str, Any]] = []
-            for line in self.file_path.read_text(encoding="utf-8").splitlines():
+            try:
+                text = self.file_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return []
+            for line in text.splitlines():
                 line = line.strip()
                 if not line:
                     continue
@@ -376,7 +402,11 @@ class Session:
             if not self.transcript_path.exists():
                 return []
             items: list[TranscriptItem] = []
-            for line in self.transcript_path.read_text(encoding="utf-8").splitlines():
+            try:
+                text = self.transcript_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return []
+            for line in text.splitlines():
                 line = line.strip()
                 if not line:
                     continue

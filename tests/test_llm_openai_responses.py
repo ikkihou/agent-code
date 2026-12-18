@@ -35,6 +35,18 @@ def _resp_chunks(events: list[dict[str, Any]]) -> list[bytes]:
     return [json.dumps(e).encode() + b"\n\n" for e in events]
 
 
+def test_usage_parser_ignores_malformed_fields() -> None:
+    provider = OpenAIResponsesProvider(model="gpt-test", api_key="k")
+    usage = provider._usage(
+        {
+            "input_tokens": [],
+            "output_tokens": "bad",
+            "input_tokens_details": [],
+        }
+    )
+    assert usage is None
+
+
 def test_request_stateless_replay_and_reasoning_signature() -> None:
     provider = OpenAIResponsesProvider(model="gpt-test", api_key="k")
     messages = [

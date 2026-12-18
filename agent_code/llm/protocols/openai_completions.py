@@ -33,6 +33,7 @@ from ..types import ToolCall, content_blocks, text_from_message, tool_result_tex
 from ..validation import parse_tool_arguments
 from ._retry import send_with_retry
 from ._sse import iter_sse_events, openai_done
+from ._usage import safe_int
 
 _CONNECT_TIMEOUT_S = 10.0
 _READ_TIMEOUT_S = 600.0
@@ -190,12 +191,14 @@ class OpenAICompletionsProvider:
     # ---- response conversion --------------------------------------------------
 
     def _usage(self, raw: dict[str, Any] | None) -> TokenUsage | None:
-        if not raw:
+        if not isinstance(raw, dict) or not raw:
             return None
-        details = raw.get("prompt_tokens_details") or {}
-        cached = int(details.get("cached_tokens") or 0)
-        input_tokens = int(raw.get("prompt_tokens") or 0)
-        output_tokens = int(raw.get("completion_tokens") or 0)
+        details = raw.get("prompt_tokens_details")
+        if not isinstance(details, dict):
+            details = {}
+        cached = safe_int(details.get("cached_tokens"))
+        input_tokens = safe_int(raw.get("prompt_tokens"))
+        output_tokens = safe_int(raw.get("completion_tokens"))
         if not input_tokens and not output_tokens and not cached:
             return None
         return TokenUsage(
@@ -309,7 +312,7 @@ class OpenAICompletionsProvider:
                                 type="text_delta", text=delta["content"]
                             )
                         for tc in delta.get("tool_calls") or []:
-                            index = int(tc.get("index", 0))
+                            index = safe_int(tc.get("index"), 0)
                             entry = tool_call_acc.setdefault(
                                 index, {"id": "", "name": "", "arguments": ""}
                             )
