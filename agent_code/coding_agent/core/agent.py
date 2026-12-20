@@ -61,6 +61,7 @@ from .filesystem import SkipPolicy, load_gitignore
 from .hooks import run_event_hooks
 from .session_manager import Session
 from .state import RuntimeState
+from .subagents import SubagentManager
 from .tools.context import ToolContext
 from .tools.execution import (
     approve_plan,
@@ -260,6 +261,14 @@ class Agent:
             skip_policy=SkipPolicy.default(gitignore=load_gitignore(self.cwd)),
             state=self.state,
         )
+        self.subagent_manager = SubagentManager(
+            provider=self.provider,
+            tools=self.tools,
+            state=self.state,
+            cwd=self.cwd,
+            wire=self.wire,
+        )
+        self.tool_context.subagent_runner = self.subagent_manager.run
         self.messages: list[dict[str, Any]] = (
             list(session.history) if session and session.history else []
         )

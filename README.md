@@ -10,7 +10,8 @@ A Claude-Code-style coding agent CLI built in Python 3.14, running fully on asyn
 - **Permission system** — configurable permission modes (`default`, `plan`, `fullAccess`) with an approval flow for potentially unsafe actions; shell commands pass a safety check before execution.
 - **Sessions** — conversations are persisted per project directory and can be listed and resumed (`/sessions`, `/resume`), with context budgeting and compaction for long sessions.
 - **Project rules & memory** — an `AGENT.md` in the working directory is injected into the system prompt as project rules; cross-session memory lives under `.agent/memory/`.
-- **Slash commands** — `/help`, `/model`, `/models`, `/context`, `/permissions`, `/sessions`, `/resume`, `/loop`, `/todo`, `/undo`, `/exit`.
+- **Subagents** — the model can delegate focused work via the `subagent` tool: each subagent runs in an isolated context with its own system prompt and restricted tool set, reports progress to the parent, and returns only its final report. Built-in types are `general-purpose`, `explore` (read-only), and `plan` (read-only planning); custom types are markdown files with frontmatter under `.agent/agents/` or `.claude/agents/`. Use `/agents` to list available types.
+- **Slash commands** — `/help`, `/model`, `/models`, `/context`, `/permissions`, `/sessions`, `/resume`, `/loop`, `/todo`, `/undo`, `/agents`, `/exit`.
 - **Scheduled loops** — persistent cron-style jobs (`.agent/cron.json`) driven by an asyncio scheduler, validated at load time.
 
 ## Architecture
@@ -62,6 +63,23 @@ Providers and credentials live in `~/.config/agent-code/settings.json`. That fil
 ```
 
 Supported protocols: `anthropic-messages`, `openai-completions`, `openai-responses`, `google-genai` (plus `mock` for tests).
+
+### Custom subagents
+
+Define project-specific subagents in `.agent/agents/<name>.md` (or `.claude/agents/`):
+the body becomes the subagent's system prompt, and optional frontmatter sets
+`name`, `description`, `tools` (comma-separated or YAML list), and `max_steps`.
+The `subagent` tool can then delegate to it with `subagent_type: <name>`.
+
+```markdown
+---
+name: reviewer
+description: Reviews changes for bugs and regressions
+tools: [read_file, grep, glob]
+max_steps: 15
+---
+You are a careful code reviewer. Report concrete bugs with file references.
+```
 
 ## Usage
 

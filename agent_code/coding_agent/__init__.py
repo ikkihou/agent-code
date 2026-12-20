@@ -63,6 +63,15 @@ from .core.state import (
     RuntimeState,
     TodoItem,
 )
+from .core.subagent_defs import (
+    BUILTIN_SUBAGENTS,
+    SubagentDefinition,
+    SubagentRequest,
+    SubagentResult,
+    SubagentRunner,
+    load_subagent_definitions,
+)
+from .core.subagents import DEFAULT_SUBAGENT_MAX_STEPS, SubagentManager
 from .core.system_prompt import build_system_prompt
 from .core.tools import (
     Tool,
@@ -78,12 +87,14 @@ __all__ = [
     "Agent",
     "AgentResult",
     "AgentSession",
+    "BUILTIN_SUBAGENTS",
     "BudgetSnapshot",
     "ContextBudget",
     "CronJob",
     "CronScheduler",
     "DEFAULT_COMPACT_THRESHOLD",
     "DEFAULT_RESERVE_TOKENS",
+    "DEFAULT_SUBAGENT_MAX_STEPS",
     "DEFAULT_TARGET_RATIO",
     "FALLBACK_WINDOW",
     "INDEX_FILE",
@@ -112,6 +123,11 @@ __all__ = [
     "SlashHandler",
     "SlashRegistry",
     "SlashResult",
+    "SubagentDefinition",
+    "SubagentManager",
+    "SubagentRequest",
+    "SubagentResult",
+    "SubagentRunner",
     "TodoItem",
     "Tool",
     "ToolContext",
@@ -132,6 +148,7 @@ __all__ = [
     "list_sessions",
     "load_agent_md",
     "load_index",
+    "load_subagent_definitions",
     "ratio_bar",
     "resolve_window",
     "run_agent",

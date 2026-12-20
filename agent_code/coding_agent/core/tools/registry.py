@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ....agent import ToolRegistry
-from . import cron, edit, memory, plan, question, read, search, shell, todo, web
+from . import cron, edit, memory, plan, question, read, search, shell, subagent, todo, web
 from .execution import apply_default_policy
 
 
@@ -21,6 +21,7 @@ def default_tools() -> ToolRegistry:
         *question.tools(),
         *web.tools(),
         *cron.tools(),
+        *subagent.tools(),
     ):
         registry.register(apply_default_policy(tool))
     return registry

@@ -62,6 +62,7 @@ _PLAN_ALLOWED_WRITES: frozenset[str] = frozenset(
         "enter_plan_mode",
         "exit_plan_mode",
         "todo_write",
+        "subagent",
     }
 )
 
@@ -73,6 +74,7 @@ _LOW_RISK_WRITES: frozenset[str] = frozenset(
         "todo_write",
         "enter_plan_mode",
         "exit_plan_mode",
+        "subagent",
     }
 )
 

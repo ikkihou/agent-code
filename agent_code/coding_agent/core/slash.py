@@ -409,6 +409,13 @@ def _cmd_undo(args: list[str], ctx: SlashContext) -> SlashResult:
     return SlashResult(handled=True, message=f"restored {rel} from backup {backup_path.name}")
 
 
+def _cmd_agents(_args: list[str], ctx: SlashContext) -> SlashResult:
+    """List built-in and custom subagent types available in this project."""
+    from .subagent_defs import format_subagent_catalog
+
+    return SlashResult(handled=True, message=format_subagent_catalog(ctx.cwd))
+
+
 def _cmd_exit(_args: list[str], _ctx: SlashContext) -> SlashResult:
     """Signal the REPL to exit."""
     return SlashResult(handled=True, should_exit=True)
@@ -435,5 +442,6 @@ def default_slash_registry() -> SlashRegistry:
     registry.register("loop", "manage cron jobs: add/list/cancel", _cmd_loop)
     registry.register("todo", "show the current todo list", _cmd_todo)
     registry.register("undo", "restore the newest backup of a file", _cmd_undo)
+    registry.register("agents", "list available subagent types", _cmd_agents)
     registry.register("exit", "quit current session", _cmd_exit)
     return registry

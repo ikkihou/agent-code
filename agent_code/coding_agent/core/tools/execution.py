@@ -351,6 +351,10 @@ _DEFAULT_TOOL_POLICIES: dict[str, ToolPolicy] = {
         always_ask=True,
         intercept=intercept_ask_user_question,
     ),
+    "subagent": ToolPolicy(
+        plan_allowed=True,
+        low_risk_write=True,
+    ),
 }
 
 

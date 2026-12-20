@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from ....agent import ToolContext as BaseToolContext
 from ..filesystem import ReadFileState, SkipPolicy
 from ..state import RuntimeState
+from ..subagent_defs import SubagentRunner
 
 
 @dataclass
@@ -16,3 +17,4 @@ class ToolContext(BaseToolContext):
     skip_policy: SkipPolicy = field(default_factory=SkipPolicy.default)
     read_state: ReadFileState = field(default_factory=ReadFileState)
     state: RuntimeState | None = None
+    subagent_runner: SubagentRunner | None = None

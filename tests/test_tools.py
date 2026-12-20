@@ -28,6 +28,7 @@ EXPECTED_TOOLS = {
     "exit_plan_mode",
     "web_fetch",
     "web_search",
+    "subagent",
 }
 
 

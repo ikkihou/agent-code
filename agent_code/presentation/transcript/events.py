@@ -28,6 +28,7 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "url",
     "name",
     "title",
+    "description",
     "prompt",
 )
 _SUMMARY_MAX_CELLS = 48
