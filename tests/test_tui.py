@@ -1901,11 +1901,12 @@ def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path:
     from agent_code.agent_session import (
         SessionEvent,
         SessionExitRequested,
+        SessionStateChanged,
         SessionSwitched,
         WireBatch,
     )
     from agent_code.session import Session
-    from agent_code.wire import Wire
+    from agent_code.wire import Line, Wire
 
     saved = Session.create(tmp_path)
     saved.save_preferences(permission_mode="plan", model="custom-m")
@@ -1974,6 +1975,27 @@ def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path:
                 isinstance(i, OutputChunk) and "saved line" in i.text
                 for i in switched[0].replay_items
             )
+
+            # State changes carry a self-contained state snapshot.
+            received_events.clear()
+            mode = agent_session.cycle_permission_mode()
+            changed = [e for e in received_events if isinstance(e, SessionStateChanged)]
+            assert len(changed) == 1
+            assert changed[0].permission_mode == mode == "fullAccess"
+            assert changed[0].model == "custom-m"
+            assert changed[0].provider == "mock"
+            assert changed[0].queued_prompts == ()
+
+            # Local slash output travels through the unified Line wire event with spans.
+            received_events.clear()
+            agent_session.submit_text("/help")
+            slash_events = [
+                e
+                for batch in received_events
+                if isinstance(batch, WireBatch)
+                for e in batch.events
+            ]
+            assert any(isinstance(e, Line) and e.spans for e in slash_events)
 
             agent_session.submit_text("/exit")
             assert any(isinstance(e, SessionExitRequested) for e in received_events)

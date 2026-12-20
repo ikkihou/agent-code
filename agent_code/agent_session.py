@@ -14,7 +14,15 @@ from .output import OutputChunk, Span, TranscriptItem
 from .runtime import PERMISSION_MODES, QueuedPrompt, RuntimeState
 from .session import Session
 from .slash import SlashContext, SlashRegistry, dispatch_slash
-from .wire import Line, PromptEcho, TurnEnded, TurnStarted, Wire, WireEvent
+from .wire import (
+    Line,
+    LineKind,
+    PromptEcho,
+    TurnEnded,
+    TurnStarted,
+    Wire,
+    WireEvent,
+)
 
 
 @dataclass(frozen=True)
@@ -22,13 +30,6 @@ class WireBatch:
     """Batch of wire events emitted by the active turn or prompt queue."""
 
     events: list[WireEvent]
-
-
-@dataclass(frozen=True)
-class SessionNotice:
-    """Formatted output chunk emitted by a local slash command or session guard."""
-
-    chunk: OutputChunk
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,13 @@ class SessionPickRequested:
 
 @dataclass(frozen=True)
 class SessionStateChanged:
-    """Notification that runtime state (mode, model, or pending prompt queues) changed."""
+    """Notification that runtime state (mode, model, provider, or queues) changed."""
+
+    permission_mode: str = ""
+    model: str = ""
+    provider: str = ""
+    queued_prompts: tuple[str, ...] = ()
+    steering_prompts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -60,7 +67,6 @@ class SessionExitRequested:
 
 SessionEvent = (
     WireBatch
-    | SessionNotice
     | SessionSwitched
     | SessionPickRequested
     | SessionStateChanged
@@ -145,9 +151,28 @@ class AgentSession:
         if events:
             self._emit(WireBatch(events))
 
-    def emit_notice(self, chunk: OutputChunk) -> None:
-        """Emit a formatted notice chunk to all subscribers."""
-        self._emit(SessionNotice(chunk))
+    def emit_line(
+        self,
+        text: str,
+        *,
+        kind: LineKind = "notice",
+        spans: tuple[Span, ...] = (),
+    ) -> None:
+        """Emit a session-scoped notification line over the wire channel."""
+        self.emit_wire([Line(text, kind=kind, spans=spans)])
+
+    def _emit_state_changed(self) -> None:
+        """Broadcast a self-contained snapshot of the changed runtime state."""
+        queued, steering = self.state.pending_prompts_snapshot()
+        self._emit(
+            SessionStateChanged(
+                permission_mode=self.state.permission_mode,
+                model=self.state.model,
+                provider=self.state.provider,
+                queued_prompts=tuple(queued),
+                steering_prompts=tuple(steering),
+            )
+        )
 
     def record_transcript(self, item: TranscriptItem) -> None:
         """Persist a committed transcript item to the active session's sidecar."""
@@ -209,7 +234,7 @@ class AgentSession:
             await self.run_turn(prompt_text, wire)
         except Exception as exc:
             detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-            self.emit_wire([Line(f"[error] {exc}\n{detail}")])
+            self.emit_wire([Line(f"[error] {exc}\n{detail}", kind="error")])
         finally:
             self.flush_wire(wire)
             self.emit_wire([TurnEnded()])
@@ -271,7 +296,7 @@ class AgentSession:
         prompt_text = expanded if expanded is not None else text
         if self.busy:
             self.state.enqueue_input(prompt_text, display=text)
-            self._emit(SessionStateChanged())
+            self._emit_state_changed()
         else:
             self.emit_wire([PromptEcho(text)])
             self._job_queue.put_nowait(prompt_text)
@@ -285,14 +310,14 @@ class AgentSession:
         if not self.busy:
             return False
         if self.state.promote_to_steer() > 0:
-            self._emit(SessionStateChanged())
+            self._emit_state_changed()
             return True
         return False
 
     def cycle_permission_mode(self) -> str:
         """Cycle to the next permission mode and emit a state change event."""
         mode = self.state.cycle_permission_mode()
-        self._emit(SessionStateChanged())
+        self._emit_state_changed()
         return mode
 
     def current_slash_context(self) -> SlashContext:
@@ -318,7 +343,7 @@ class AgentSession:
         cmd_tokens = text[1:].strip().split()
         cmd_name = cmd_tokens[0] if cmd_tokens else ""
         if self.busy and cmd_name in ("resume", "undo"):
-            self.emit_notice(OutputChunk(f"Cannot /{cmd_name} while a turn is running.\n"))
+            self.emit_line(f"Cannot /{cmd_name} while a turn is running.", kind="warning")
             return True
 
         ctx = self.current_slash_context()
@@ -331,21 +356,19 @@ class AgentSession:
         if result.resume_session_id:
             self.switch_session(result.resume_session_id, notice=str(result.message))
             return True
-        self._emit(SessionStateChanged())
+        self._emit_state_changed()
         if result.message:
             if result.spans:
-                self.emit_notice(
-                    OutputChunk(
-                        str(result.message) + "\n",
-                        spans=(*result.spans, Span("\n")),
-                    )
+                self.emit_line(
+                    str(result.message),
+                    spans=(*result.spans, Span("\n")),
                 )
             else:
-                self.emit_notice(OutputChunk(str(result.message) + "\n"))
+                self.emit_line(str(result.message))
         if result.should_query:
             if self.busy:
                 self.state.enqueue_input(result.prompt, display=result.prompt)
-                self._emit(SessionStateChanged())
+                self._emit_state_changed()
             else:
                 self.emit_wire([PromptEcho(result.prompt)])
                 self._job_queue.put_nowait(result.prompt)
@@ -356,13 +379,13 @@ class AgentSession:
     def switch_session(self, session_id: str, *, notice: str = "") -> bool:
         """Load ``session_id``, update runtime state, and emit ``SessionSwitched``."""
         if self.busy:
-            self.emit_notice(OutputChunk("Cannot /resume while a turn is running.\n"))
+            self.emit_line("Cannot /resume while a turn is running.", kind="warning")
             return False
 
         cwd = self.cwd or self.current_slash_context().cwd
         resolved = Session.resolve(cwd, session_id)
         if resolved is None:
-            self.emit_notice(OutputChunk(f"Session not found: {session_id}\n"))
+            self.emit_line(f"Session not found: {session_id}", kind="warning")
             return False
 
         saved = resolved.preferences

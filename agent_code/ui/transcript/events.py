@@ -114,7 +114,8 @@ def format_tool_fold(items: list[tuple[str, str]]) -> str:
 def event_to_chunks(event: WireEvent) -> list[OutputChunk]:
     """Convert a non-streaming wire event into a list of display OutputChunks."""
     if isinstance(event, Line):
-        return [OutputChunk(event.text + "\n")]
+        text = event.text if event.text.endswith("\n") else event.text + "\n"
+        return [OutputChunk(text, spans=event.spans)]
     if isinstance(event, PromptEcho):
         return [render_user_prompt(event.text)]
     if isinstance(event, ToolCallCompleted):

@@ -15,7 +15,14 @@ from agent_code.runtime import RuntimeState
 from agent_code.session import Session
 from agent_code.tools import Tool, ToolRegistry, default_tools
 from agent_code.ui.transcript.events import event_to_chunks
-from agent_code.wire import ContextCompacted, Line, PromptEcho, ToolCallCompleted, Wire
+from agent_code.wire import (
+    ContextCompacted,
+    Line,
+    PromptEcho,
+    ToolCallCompleted,
+    ToolCallProgress,
+    Wire,
+)
 
 
 class _RecordingSink:
@@ -963,6 +970,8 @@ async def test_core_loop_emits_lifecycle_events_and_applies_hooks() -> None:
 
     event_types = [e.type for e in events]
     assert event_types[0] == "agent_start"
+    assert "step_start" in event_types
+    assert "step_end" in event_types
     assert "tool_execution_start" in event_types
     assert "tool_execution_update" in event_types
     assert "tool_execution_end" in event_types
@@ -1044,3 +1053,63 @@ async def test_agent_state_machine_retains_history_and_resets_turn_registers(
     assert agent.requests_made == 1
     assert len(agent.messages) == 4
     assert [m["role"] for m in seen_requests[1]] == ["user", "assistant", "user"]
+
+
+async def test_message_end_persists_each_message_once_and_tool_progress_is_wired(
+    tmp_path: Path,
+) -> None:
+    """``MessageEnd`` is the single commit boundary (including the initial prompt), and
+    core ``ToolExecutionUpdate`` events surface as wire ``ToolCallProgress`` events."""
+    from agent_code.llm import ToolResult
+
+    class _ProgressProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete_stream(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[Any] | None = None,
+            system: str | None = None,
+            *,
+            signal: Any = None,
+        ):
+            self.calls += 1
+            if self.calls == 1:
+                response = ModelResponse(
+                    tool_calls=[ToolCall(id="c1", name="work", arguments={"x": "1"})],
+                    assistant_content=[
+                        {"type": "tool_use", "id": "c1", "name": "work", "input": {"x": "1"}}
+                    ],
+                )
+            else:
+                response = ModelResponse(text="done")
+            yield ModelStreamEvent(type="completed", response=response)
+
+    async def _work(args: dict[str, Any], _ctx: Any = None, on_update: Any = None) -> ToolResult:
+        if on_update is not None:
+            on_update("half")
+        return ToolResult(content=f"full:{args['x']}")
+
+    tools = ToolRegistry()
+    tools.register(Tool(name="work", description="Work tool", run=_work))
+    session = Session.create(tmp_path)
+    wire, sink = _collecting_wire()
+    result = await run_agent(
+        "hello",
+        _ProgressProvider(),
+        tools,
+        RuntimeState(provider="mock"),
+        cwd=tmp_path,
+        session=session,
+        wire=wire,
+    )
+
+    assert result.final == "done"
+    assert any(
+        isinstance(event, ToolCallProgress) and event.text == "half"
+        for event in sink.events
+    )
+    history = session.history
+    assert [m["role"] for m in history] == ["user", "assistant", "tool_result", "assistant"]
+    assert sum(1 for m in history if m.get("role") == "user" and m.get("content") == "hello") == 1

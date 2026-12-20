@@ -24,19 +24,19 @@ class AgentEnd:
 
 
 @dataclass(frozen=True)
-class TurnStart:
-    """Emitted at the start of an assistant turn."""
+class StepStart:
+    """Emitted at the start of one loop step (one provider request plus its tools)."""
 
-    type: Literal["turn_start"] = "turn_start"
+    type: Literal["step_start"] = "step_start"
 
 
 @dataclass(frozen=True)
-class TurnEnd:
+class StepEnd:
     """Emitted after an assistant message and all of its tool results complete."""
 
     message: Mapping[str, Any]
     tool_results: list[dict[str, Any]] = field(default_factory=list)
-    type: Literal["turn_end"] = "turn_end"
+    type: Literal["step_end"] = "step_end"
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,11 @@ class MessageUpdate:
 
 @dataclass(frozen=True)
 class MessageEnd:
-    """Emitted when a message is finalized and committed to the transcript."""
+    """Emitted when a message is finalized and committed to the transcript.
+
+    The loop emits this exactly once per newly committed message; listeners can use it
+    as the single commit boundary for persistence and budget accounting.
+    """
 
     message: Mapping[str, Any]
     type: Literal["message_end"] = "message_end"
@@ -102,8 +106,8 @@ class ToolExecutionEnd:
 AgentEvent = (
     AgentStart
     | AgentEnd
-    | TurnStart
-    | TurnEnd
+    | StepStart
+    | StepEnd
     | MessageStart
     | MessageUpdate
     | MessageEnd

@@ -19,7 +19,6 @@ from ..agent_session import (
     AgentSession,
     SessionEvent,
     SessionExitRequested,
-    SessionNotice,
     SessionPickRequested,
     SessionStateChanged,
     SessionSwitched,
@@ -162,14 +161,13 @@ class AgentApp(App[None]):
         """React to one-way events emitted by AgentSession."""
         if isinstance(event, WireBatch):
             self._handle_batch(event.events)
-        elif isinstance(event, SessionNotice):
-            self._commit_item(event.chunk)
-            self._sync_status()
         elif isinstance(event, SessionSwitched):
             self._on_session_switched(event)
         elif isinstance(event, SessionPickRequested):
             self._open_resume_picker(event.cwd, event.current_id)
         elif isinstance(event, SessionStateChanged):
+            self._live.queued_prompts = list(event.queued_prompts)
+            self._live.steering_prompts = list(event.steering_prompts)
             self._refresh_live()
             self._sync_status()
         elif isinstance(event, SessionExitRequested):

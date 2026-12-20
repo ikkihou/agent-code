@@ -22,6 +22,7 @@ from .core.events import (
     MessageUpdate,
     ToolExecutionEnd,
     ToolExecutionStart,
+    ToolExecutionUpdate,
 )
 from .core.loop import (
     AgentContext,
@@ -66,10 +67,12 @@ from .tools import Tool, ToolContext, ToolRegistry
 from .wire import (
     ContextCompacted,
     Line,
+    LineKind,
     PromptEcho,
     TextDelta,
     ThinkingDelta,
     ToolCallCompleted,
+    ToolCallProgress,
     ToolCallStarted,
     Wire,
 )
@@ -109,10 +112,16 @@ def build_system_prompt(cwd: Path) -> str:
     return "\n\n".join(parts)
 
 
-def _emit_line(text: str, wire: Wire, trace: list[str]) -> None:
+def _emit_line(
+    text: str,
+    wire: Wire,
+    trace: list[str],
+    *,
+    kind: LineKind = "notice",
+) -> None:
     """Record ``text`` in ``trace`` and send a ``Line`` notification over ``wire``."""
     trace.append(text)
-    wire.send(Line(text))
+    wire.send(Line(text, kind=kind))
 
 
 def _interrupted_result(
@@ -142,7 +151,7 @@ def _maybe_compact_history(
         max(1, budget.target_tokens() // 2),
     )
     if compacted is None:
-        _emit_line("context compaction skipped: no safe boundary", wire, trace)
+        _emit_line("context compaction skipped: no safe boundary", wire, trace, kind="warning")
         return messages
 
     summarized = len(messages) - len(compacted) + 1
@@ -294,7 +303,6 @@ class Agent:
         self.stopped_by_repeat = False
         self.final_answer = ""
         self.requests_made = 0
-        self._initial_prompt_emitted = False
         self._started_tool_args: dict[str, dict[str, Any]] = {}
 
     def _reset_run_state(self) -> None:
@@ -308,7 +316,6 @@ class Agent:
         self.stopped_by_repeat = False
         self.final_answer = ""
         self.requests_made = 0
-        self._initial_prompt_emitted = False
         self._started_tool_args = {}
 
     def _prepare_request(
@@ -487,6 +494,16 @@ class Agent:
                     args_full=format_args_full(event.args),
                 )
             )
+        elif isinstance(event, ToolExecutionUpdate):
+            partial = event.partial_result
+            partial_text = partial.content if isinstance(partial, ToolResult) else str(partial)
+            self.wire.send(
+                ToolCallProgress(
+                    call_id=event.tool_call_id,
+                    name=event.tool_name,
+                    text=partial_text,
+                )
+            )
         elif isinstance(event, ToolExecutionEnd):
             call_args = self._started_tool_args.pop(event.tool_call_id, {})
             result_obj = event.result
@@ -513,9 +530,6 @@ class Agent:
                 self.wire,
             )
         elif isinstance(event, MessageEnd):
-            if not self._initial_prompt_emitted:
-                self._initial_prompt_emitted = True
-                return
             msg = event.message
             if msg.get("role") not in ("assistant", "tool_result"):
                 self.budget.add_estimate(estimate_message_tokens(msg))
@@ -533,9 +547,7 @@ class Agent:
             else list(self.messages)
         )
         initial_user_msg = dict(user_message(prompt))
-        if self.session is not None:
-            self.session.append_messages([initial_user_msg])
-        self.budget.reset(estimate_messages_tokens([*prior_history, initial_user_msg]))
+        self.budget.reset(estimate_messages_tokens(prior_history))
 
         before_tool_call, after_tool_call = make_product_tool_hooks(
             self.tool_context, self.state, self.tools, self.wire

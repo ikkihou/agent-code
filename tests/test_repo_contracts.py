@@ -298,7 +298,6 @@ def test_thread_locks_live_only_in_pure_sync_modules() -> None:
     is the set of modules that own data structures exercised by concurrent callers.
     """
     allowed = {
-        "agent_code/wire.py",
         "agent_code/fs_safety.py",
         "agent_code/session.py",
         "agent_code/file_history.py",
@@ -314,7 +313,7 @@ def test_thread_locks_live_only_in_pure_sync_modules() -> None:
         rel = path.relative_to(REPO_ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
         if "threading.Event" in text:
-            continue  # abort_event is shared with helper threads; see wire.py note
+            continue  # abort_event is shared with helper threads
         if rel not in allowed:
             offenders.append(rel)
     assert offenders == []
@@ -473,6 +472,58 @@ def test_core_package_structure_and_layering() -> None:
                 imported == prefix or imported.startswith(prefix + ".")
                 for prefix in forbidden_prefixes
             ), f"{module} must not import product module {imported}"
+
+
+def test_wire_channel_stays_frontend_neutral() -> None:
+    """``wire.py`` is shared event vocabulary and never imports UI or orchestrator layers."""
+    imports = _resolved_imports(PACKAGE_ROOT / "wire.py")
+    forbidden = (
+        "textual",
+        "agent_code.ui",
+        "agent_code.agent",
+        "agent_code.core",
+        "agent_code.session",
+        "agent_code.cli",
+    )
+    offenders = [
+        name
+        for name in imports
+        if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden)
+    ]
+    assert offenders == []
+
+
+def test_event_unions_have_explicit_handlers() -> None:
+    """Every event in a layer union is handled or explicitly ignored at the next layer."""
+    import inspect
+    from typing import get_args
+
+    from agent_code.agent import Agent
+    from agent_code.agent_session import SessionEvent
+    from agent_code.core.events import AgentEvent
+    from agent_code.ui.app import AgentApp
+    from agent_code.ui.transcript.events import event_to_chunks
+    from agent_code.ui.transcript.live import preview_lines
+    from agent_code.ui.transcript.sink import TranscriptSink
+    from agent_code.wire import WireEvent
+
+    agent_handlers = inspect.getsource(Agent._on_event)
+    ignored_core_events = {"AgentStart", "AgentEnd", "StepStart", "StepEnd", "MessageStart"}
+    for event_cls in get_args(AgentEvent):
+        name = event_cls.__name__
+        assert name in agent_handlers or name in ignored_core_events, name
+
+    wire_renderers = (
+        inspect.getsource(TranscriptSink._handle_event)
+        + inspect.getsource(event_to_chunks)
+        + inspect.getsource(preview_lines)
+    )
+    for event_cls in get_args(WireEvent):
+        assert event_cls.__name__ in wire_renderers, event_cls.__name__
+
+    session_handlers = inspect.getsource(AgentApp._on_session_event)
+    for event_cls in get_args(SessionEvent):
+        assert event_cls.__name__ in session_handlers, event_cls.__name__
 
 
 def test_tool_pipeline_uses_metadata_instead_of_tool_name_branches() -> None:

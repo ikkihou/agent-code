@@ -9,7 +9,7 @@ from rich.text import Text
 from ...approval import diff_line_style
 from ...output import StyleAndText
 from ...theme import style
-from ...wire import CommandPreview, DiffPreview, WireEvent
+from ...wire import CommandPreview, DiffPreview, ToolCallProgress, WireEvent
 from ..chrome.textfit import fit_width
 
 PENDING_PREVIEW_MAX_LINES = 20
@@ -132,11 +132,16 @@ def cap_preview_lines(lines: list[str], max_lines: int = PENDING_PREVIEW_MAX_LIN
 
 
 def preview_lines(event: WireEvent) -> list[str] | None:
-    """Return one-line Live preview strings for confirmation-class wire events."""
+    """Return Live preview strings for confirmation-class and tool-progress wire events."""
     if isinstance(event, DiffPreview):
         return [f"⏸ diff {event.path} — waiting for approval"]
     if isinstance(event, CommandPreview):
         return [f"⏸ bash {event.command[:60]} — waiting for approval"]
+    if isinstance(event, ToolCallProgress):
+        first_line = next((line.strip() for line in event.text.splitlines() if line.strip()), "")
+        if not first_line:
+            return None
+        return [f"… {event.name}: {first_line[:80]}"]
     return None
 
 

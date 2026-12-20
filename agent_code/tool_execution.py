@@ -239,7 +239,7 @@ async def confirm_exit_plan(
                 "",
             )
         obs = "Plan not approved. Revise the plan and call exit_plan_mode again"
-        wire.send(Line(f"plan rejected: {obs}"))
+        wire.send(Line(f"plan rejected: {obs}", kind="warning"))
         return (
             ToolResult(
                 tool_call_id=call.id,
@@ -561,11 +561,11 @@ async def run_post_tool_hooks(
             signal=state.abort_event,
         )
     except Exception as exc:
-        wire.send(Line(f"hook: PostToolUse {call.name} warning: {exc}"))
+        wire.send(Line(f"hook: PostToolUse {call.name} warning: {exc}", kind="warning"))
         post_hooks = []
     for hook in post_hooks:
         status = "ok" if hook["success"] else f"warning: {hook['output']}"
-        wire.send(Line(f"hook: PostToolUse {call.name} {status}"))
+        wire.send(Line(f"hook: PostToolUse {call.name} {status}", kind="hook"))
 
 
 def _effective_tools_for_call(

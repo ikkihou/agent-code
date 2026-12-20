@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
+
+from .output import Span
+
+LineKind = Literal["notice", "warning", "error", "hook"]
 
 
 @dataclass(frozen=True)
@@ -24,9 +28,11 @@ class ThinkingDelta:
 
 @dataclass(frozen=True)
 class Line:
-    """Single plain notification line (status, hook, or error)."""
+    """Single notification line (status, hook, warning, error, or slash output)."""
 
     text: str
+    kind: LineKind = "notice"
+    spans: tuple[Span, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -44,6 +50,15 @@ class ToolCallStarted:
     name: str
     args_preview: str
     args_full: str = ""
+
+
+@dataclass(frozen=True)
+class ToolCallProgress:
+    """Partial progress update reported by an in-flight tool call."""
+
+    call_id: str
+    name: str
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,12 +106,12 @@ class ContextCompacted:
 
 @dataclass(frozen=True)
 class TurnStarted:
-    """Notification that an agent turn has begun."""
+    """Notification that a queued prompt job (a wire turn) has begun."""
 
 
 @dataclass(frozen=True)
 class TurnEnded:
-    """Notification that an agent turn has finished."""
+    """Notification that a queued prompt job (a wire turn) has finished."""
 
 
 WireEvent = (
@@ -105,6 +120,7 @@ WireEvent = (
     | Line
     | PromptEcho
     | ToolCallStarted
+    | ToolCallProgress
     | ToolCallCompleted
     | DiffPreview
     | CommandPreview
@@ -117,25 +133,27 @@ EventSink = Callable[[list[WireEvent]], None]
 
 
 class Wire:
-    """Thread-safe one-way event channel from the agent loop to a frontend consumer."""
+    """One-way event channel from the agent loop to a frontend consumer.
+
+    Runs on the single asyncio event loop; coalescing adjacent text deltas keeps
+    slow consumers from accumulating one event per token.
+    """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
         self._pending: list[WireEvent] = []
         self.sink: EventSink | None = None
         self.notify: Callable[[], None] | None = None
 
     def send(self, event: WireEvent) -> None:
         """Enqueue an event, coalescing adjacent TextDeltas, and notify or flush to sink."""
-        with self._lock:
-            if (
-                isinstance(event, TextDelta)
-                and self._pending
-                and isinstance(self._pending[-1], TextDelta)
-            ):
-                self._pending[-1] = TextDelta(self._pending[-1].text + event.text)
-            else:
-                self._pending.append(event)
+        if (
+            isinstance(event, TextDelta)
+            and self._pending
+            and isinstance(self._pending[-1], TextDelta)
+        ):
+            self._pending[-1] = TextDelta(self._pending[-1].text + event.text)
+        else:
+            self._pending.append(event)
         notify = self.notify
         if notify is not None:
             notify()
@@ -147,7 +165,6 @@ class Wire:
                 sink(batch)
 
     def drain(self) -> list[WireEvent]:
-        """Atomically remove and return all pending events in send order."""
-        with self._lock:
-            batch, self._pending = self._pending, []
-            return batch
+        """Remove and return all pending events in send order."""
+        batch, self._pending = self._pending, []
+        return batch

@@ -30,8 +30,8 @@ from .events import (
     MessageEnd,
     MessageStart,
     MessageUpdate,
-    TurnEnd,
-    TurnStart,
+    StepEnd,
+    StepStart,
     emit_event,
 )
 from .tools import (
@@ -271,7 +271,7 @@ async def run_agent_loop(
     )
 
     await emit_event(emit, AgentStart())
-    await emit_event(emit, TurnStart())
+    await emit_event(emit, StepStart())
     for message in initial_messages:
         await emit_event(emit, MessageStart(message=message))
         await emit_event(emit, MessageEnd(message=message))
@@ -304,7 +304,7 @@ async def run_agent_loop_continue(
     )
 
     await emit_event(emit, AgentStart())
-    await emit_event(emit, TurnStart())
+    await emit_event(emit, StepStart())
 
     await _run_loop(current_context, new_messages, config, signal, emit, stream_fn)
     context.messages = current_context.messages
@@ -446,7 +446,7 @@ async def _run_loop(
                     pending_messages = list(
                         await _call_maybe_async(config.get_steering_messages) or []
                     )
-                await emit_event(emit, TurnStart())
+                await emit_event(emit, StepStart())
 
             for message in [*prepared_messages, *pending_messages]:
                 msg_copy = dict(message)
@@ -476,7 +476,7 @@ async def _run_loop(
                     await call_with_optional_signal(
                         config.finish_turn, last_completed_turn, signal
                     )
-                await emit_event(emit, TurnEnd(message=aborted_msg, tool_results=[]))
+                await emit_event(emit, StepEnd(message=aborted_msg, tool_results=[]))
                 await emit_event(emit, AgentEnd(messages=new_messages))
                 return
 
@@ -528,7 +528,7 @@ async def _run_loop(
                     await call_with_optional_signal(
                         config.finish_turn, last_completed_turn, signal
                     )
-                await emit_event(emit, TurnEnd(message=assistant_msg, tool_results=[]))
+                await emit_event(emit, StepEnd(message=assistant_msg, tool_results=[]))
                 await emit_event(emit, AgentEnd(messages=new_messages))
                 return
 
@@ -550,7 +550,7 @@ async def _run_loop(
                     await call_with_optional_signal(
                         config.finish_turn, last_completed_turn, signal
                     )
-                await emit_event(emit, TurnEnd(message=assistant_msg, tool_results=[]))
+                await emit_event(emit, StepEnd(message=assistant_msg, tool_results=[]))
                 await emit_event(emit, AgentEnd(messages=new_messages))
                 return
 
@@ -616,7 +616,7 @@ async def _run_loop(
                     current_context.messages.append(msg_copy)
                     new_messages.append(msg_copy)
 
-            await emit_event(emit, TurnEnd(message=assistant_msg, tool_results=tool_results))
+            await emit_event(emit, StepEnd(message=assistant_msg, tool_results=tool_results))
 
             if decision is not None and decision.action == "end":
                 await emit_event(emit, AgentEnd(messages=new_messages))

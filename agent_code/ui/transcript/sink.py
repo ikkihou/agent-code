@@ -91,6 +91,7 @@ class TranscriptSink:
                 (event.name, "", ""),
             )
             self._sync_active_tool()
+            self.live.pending_preview = []
             commit.append(
                 ToolCallItem(
                     name=name,

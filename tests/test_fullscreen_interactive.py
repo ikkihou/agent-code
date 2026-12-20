@@ -34,7 +34,7 @@ from agent_code.ui.modals.approval import (
     format_prompt_question,
 )
 from agent_code.ui.transcript.events import event_to_chunks, render_user_prompt
-from agent_code.ui.transcript.live import LiveArea, cap_preview_lines
+from agent_code.ui.transcript.live import LiveArea, cap_preview_lines, preview_lines
 from agent_code.ui.transcript.sink import (
     ThinkingItem,
     ToolCallItem,
@@ -48,6 +48,7 @@ from agent_code.wire import (
     TextDelta,
     ThinkingDelta,
     ToolCallCompleted,
+    ToolCallProgress,
     ToolCallStarted,
     TurnEnded,
     TurnStarted,
@@ -603,6 +604,15 @@ def test_event_to_chunks_renders_wire_events() -> None:
     chunks = event_to_chunks(Line("hello"))
     assert len(chunks) == 1
     assert chunks[0].text == "hello\n"
+
+    styled = event_to_chunks(
+        Line("styled", kind="warning", spans=(Span("styled", "muted"), Span("\n")))
+    )
+    assert styled[0].text == "styled\n"
+    assert styled[0].spans == (Span("styled", "muted"), Span("\n"))
+
+    progress = preview_lines(ToolCallProgress(call_id="c1", name="bash", text="line1\nline2"))
+    assert progress == ["… bash: line1"]
 
     echo = event_to_chunks(PromptEcho("hi there"))
     assert echo[0].text == " \n ❯ hi there\n \n"  # render_user_prompt's dark-grey block
