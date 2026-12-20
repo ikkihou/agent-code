@@ -35,8 +35,8 @@ Screen:inline {
 
 #question {
     height: auto;
-    padding: 0 2;
-    color: $accent;
+    padding: 0 1;
+    color: $foreground;
     background: $surface;
 }
 
@@ -44,64 +44,47 @@ Screen:inline {
     height: auto;
     max-height: 16;
     display: none;
-    margin: 1 1 0 1;
+    margin: 0 1;
     padding: 0 1;
-    border: round $accent;
-    border-title-align: left;
-    border-title-color: $accent;
+    border: none;
     background: $panel;
 }
 
 #completion > .option-list--option-highlighted {
     background: $selection;
     color: $foreground;
-    text-style: bold;
+}
+
+#prompt-card {
+    height: auto;
+    margin: 0 1;
+    padding: 1 2;
+    border-left: solid $blue;
+    background: $panel;
 }
 
 #prompt {
     height: auto;
     min-height: 1;
-    margin: 0 1 0 1;
-    padding: 0 1;
-    border: round $line-strong;
-    border-title-align: left;
-    border-subtitle-align: right;
-    border-subtitle-color: $faint;
-    background: $panel;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
 }
 
-#prompt .text-area--placeholder {
-    color: $faint;
-    text-style: italic;
-}
-
-/* The prompt border follows the permission mode, like Pi's editor border. */
-#prompt.mode-default {
-    border: round $line-strong;
-    border-title-color: $accent;
-}
-
-#prompt.mode-default:focus {
-    border: round $accent;
-    border-title-color: $accent;
-}
-
-#prompt.mode-plan,
-#prompt.mode-plan:focus {
-    border: round $warning;
-    border-title-color: $warning;
-}
-
-#prompt.mode-full,
-#prompt.mode-full:focus {
-    border: round $error;
-    border-title-color: $error;
+#status-info {
+    height: auto;
+    margin: 0;
+    padding: 1 0 0 0;
+    border: none;
+    background: transparent;
 }
 
 #status {
     height: 1;
-    padding: 0 1;
-    background: $panel;
+    margin: 0 1;
+    padding: 0 0 0 2;
+    background: $surface;
 }
 
 /* The theme's scrollbar track is pure black, which cuts a dark stripe down the log and
@@ -117,7 +100,15 @@ Screen:inline {
     scrollbar-color-active: $accent;
 }
 
-#completion,
+#completion {
+    scrollbar-background: $panel;
+    scrollbar-background-hover: $panel;
+    scrollbar-background-active: $panel;
+    scrollbar-color: $line-strong;
+    scrollbar-color-hover: $muted;
+    scrollbar-color-active: $accent;
+}
+
 #prompt {
     scrollbar-background: $panel;
     scrollbar-background-hover: $panel;
@@ -148,9 +139,9 @@ Screen:inline {
     margin: 1 2 0 2;
 }
 
-/* Foldable block chrome: no card border or background. Step groups and thinking read as
-   quiet inline headers; tool calls keep a title, so a collapsed call is still one
-   compact line. */
+/* Foldable block chrome: no card border or background. Step groups get a header strip;
+   each expanded thought/command item hangs off its own quiet left rail, while compact
+   "Explored" rows sit flush and borderless like the reference transcript view. */
 .step,
 .thinking,
 .tool {
@@ -161,24 +152,70 @@ Screen:inline {
     padding-left: 0;
 }
 
+.thinking,
+.tool {
+    border-left: solid $line-strong;
+    padding-left: 1;
+    padding-right: 0;
+}
+
 .step > Contents {
-    padding: 0 0 0 1;
+    padding: 1 0 0 1;
     margin: 0 0 0 1;
-    border-left: solid $line;
+    border-left: none;
 }
 
 .thinking > Contents,
 .tool > Contents {
-    padding: 0 0 0 1;
-    margin: 0 0 0 1;
-    border-left: solid $line-strong;
+    margin: 0;
+    border-left: none;
+}
+
+.thinking > Contents {
+    padding: 1 0 0 0;
+}
+
+.tool > Contents {
+    padding: 0;
+}
+
+.step > Contents > .thinking,
+.step > Contents > .tool,
+.step > Contents > .explored {
+    margin-bottom: 1;
+}
+
+.step > Contents > :last-child {
+    margin-bottom: 0;
+}
+
+.tool.empty-body > Contents {
+    display: none;
+}
+
+.explored {
+    width: 1fr;
+    height: auto;
+    padding: 0;
+    background: transparent;
 }
 
 .step CollapsibleTitle,
 .thinking CollapsibleTitle,
 .tool CollapsibleTitle {
-    padding: 0;
+    width: 1fr;
+    padding: 0 1;
     background: transparent;
+}
+
+.step > CollapsibleTitle {
+    background: transparent;
+    padding: 0 1;
+}
+
+.thinking > CollapsibleTitle,
+.tool > CollapsibleTitle {
+    padding: 0;
 }
 
 .step > CollapsibleTitle,
@@ -200,13 +237,18 @@ Screen:inline {
     color: $warning;
 }
 
-.step CollapsibleTitle:hover,
-.step CollapsibleTitle:focus,
-.thinking CollapsibleTitle:hover,
-.thinking CollapsibleTitle:focus,
-.tool CollapsibleTitle:hover,
-.tool CollapsibleTitle:focus {
+.step > CollapsibleTitle:hover,
+.step > CollapsibleTitle:focus {
     background: transparent;
+    color: $foreground;
+}
+
+.thinking > CollapsibleTitle:hover,
+.tool > CollapsibleTitle:hover,
+.thinking > CollapsibleTitle:focus,
+.tool > CollapsibleTitle:focus {
+    background: $echo;
+    color: $foreground;
 }
 
 /* The dark theme's default selection color has identical fg/bg, which makes selected

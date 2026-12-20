@@ -10,7 +10,7 @@ from textual.events import Resize
 from textual.widgets import Static
 
 from ....core.state import RuntimeState
-from .status import GitInfo, read_git, render_status
+from .status import GitInfo, read_git, render_status, render_status_info
 
 
 class _MarkupFreeStatic(Static):
@@ -35,8 +35,35 @@ class QuestionLine(_MarkupFreeStatic):
     """Displays the single-line pending approval or choice question."""
 
 
+class StatusInfo(Static):
+    """Prompt status panel showing permission mode, model, and provider."""
+
+    def __init__(
+        self,
+        state: RuntimeState,
+        *,
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+        disabled: bool = False,
+    ) -> None:
+        super().__init__(
+            render_status_info(state),
+            markup=False,
+            name=name,
+            id=id,
+            classes=classes,
+            disabled=disabled,
+        )
+        self._state = state
+
+    def refresh_status(self) -> None:
+        """Re-render the mode/model/provider line from current runtime state."""
+        self.update(render_status_info(self._state))
+
+
 class StatusBar(Static):
-    """Bottom status bar showing permission mode, cwd, Git status, context usage, and model."""
+    """Bottom status line showing cwd, branch, and context usage."""
 
     GIT_TTL = 2.0
 

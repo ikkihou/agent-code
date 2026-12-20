@@ -214,7 +214,8 @@ class BlockLog(VerticalScroll):
                 new_collapsed = not child.collapsed
                 child.collapsed = new_collapsed
                 for sub in child.step_widgets:
-                    sub.collapsed = new_collapsed
+                    if isinstance(sub, Collapsible):
+                        sub.collapsed = new_collapsed
                 return True
             if isinstance(child, Collapsible):
                 child.collapsed = not child.collapsed

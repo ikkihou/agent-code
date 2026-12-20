@@ -46,8 +46,13 @@ def _collapse_whitespace(text: str) -> str:
     return " ".join(text.split())
 
 
-def _summarize_args(args_preview: str, args_full: str) -> str:
-    """Extract the most descriptive primary argument value for a compact tool title."""
+def _extract_arg_value(
+    args_preview: str,
+    args_full: str,
+    keys: tuple[str, ...],
+    max_cells: int | None,
+) -> str:
+    """Extract the first non-empty string argument among ``keys``."""
     for raw in (args_full, args_preview):
         if not raw:
             continue
@@ -56,13 +61,20 @@ def _summarize_args(args_preview: str, args_full: str) -> str:
         except TypeError, ValueError:
             parsed = None
         if isinstance(parsed, dict):
-            for key in _SUMMARY_KEYS:
+            for key in keys:
                 value = parsed.get(key)
                 if isinstance(value, str) and value.strip():
-                    return _collapse_whitespace(value)[:_SUMMARY_MAX_CELLS]
+                    collapsed = _collapse_whitespace(value)
+                    return collapsed if max_cells is None else collapsed[:max_cells]
         elif isinstance(parsed, str) and parsed.strip():
-            return _collapse_whitespace(parsed)[:_SUMMARY_MAX_CELLS]
+            collapsed = _collapse_whitespace(parsed)
+            return collapsed if max_cells is None else collapsed[:max_cells]
     return ""
+
+
+def _summarize_args(args_preview: str, args_full: str) -> str:
+    """Extract the most descriptive primary argument value for a compact tool title."""
+    return _extract_arg_value(args_preview, args_full, _SUMMARY_KEYS, _SUMMARY_MAX_CELLS)
 
 
 def format_tool_call(
@@ -71,10 +83,18 @@ def format_tool_call(
     status: str,
     args_full: str = "",
 ) -> str:
-    """Format a single-line collapsible header for a finished tool call (e.g. ``✓ bash · rg foo``)."""
+    """Format a single-line collapsible header for a finished tool call.
+
+    Shell commands use a ``$ command`` line; other tools keep a status mark and
+    compact ``name · summary`` label (e.g. ``✓ subagent · Inspect notes``).
+    """
+    suffix = f" ({status})" if status in ("declined", "skipped") else ""
+    if name == "bash":
+        command = _extract_arg_value(args_preview, args_full, ("command",), None)
+        if command:
+            return f"$ {command}{suffix}"
     mark = _TOOL_MARKS.get(status, "✓")
     summary = _summarize_args(args_preview, args_full)
-    suffix = f" ({status})" if status in ("declined", "skipped") else ""
     detail = f" · {summary}" if summary else ""
     return f"{mark} {name}{detail}{suffix}"
 

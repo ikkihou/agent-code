@@ -18,23 +18,53 @@ from .events import event_to_chunks, tool_outcome
 from .live import LiveArea, preview_lines
 
 
-def step_summary_parts(thinking_count: int, tool_count: int) -> list[tuple[str, str]]:
-    """Return ``(kind, text)`` parts describing a step group's thinking and tool counts."""
-    parts: list[tuple[str, str]] = []
-    if thinking_count > 0:
-        parts.append(("thinking", f"{thinking_count} thinking"))
-    if tool_count > 0:
-        noun = "tool" if tool_count == 1 else "tools"
-        parts.append(("tools", f"{tool_count} {noun}"))
-    return parts
+def _count_label(count: int, singular: str, plural: str) -> str:
+    """Format a category count with the singular or plural noun."""
+    return f"{count} {singular if count == 1 else plural}"
 
 
-def format_step_title(thinking_count: int, tool_count: int) -> str:
-    """Format the summary label for a collapsed StepBlock (e.g. ``✻ 1 thinking, 2 tools``)."""
-    parts = step_summary_parts(thinking_count, tool_count)
+def step_summary_parts(
+    *,
+    commands: int = 0,
+    edits: int = 0,
+    thoughts: int = 0,
+    reads: int = 0,
+    tools: int = 0,
+) -> list[tuple[str, str]]:
+    """Return ``(kind, text)`` parts for a step summary in canonical category order."""
+    categories = (
+        ("commands", commands, "command", "commands"),
+        ("edits", edits, "edit", "edits"),
+        ("thoughts", thoughts, "thought", "thoughts"),
+        ("reads", reads, "read", "reads"),
+        ("tools", tools, "tool", "tools"),
+    )
+    return [
+        (kind, _count_label(count, singular, plural))
+        for kind, count, singular, plural in categories
+        if count > 0
+    ]
+
+
+def format_step_title(
+    *,
+    commands: int = 0,
+    edits: int = 0,
+    thoughts: int = 0,
+    reads: int = 0,
+    tools: int = 0,
+) -> str:
+    """Format the summary label for a StepBlock (e.g. ``5 commands, 6 thoughts, 5 reads``)."""
+    parts = step_summary_parts(
+        commands=commands,
+        edits=edits,
+        thoughts=thoughts,
+        reads=reads,
+        tools=tools,
+    )
     if not parts:
-        return "✻ 0 steps"
-    return "✻ " + ", ".join(text for _, text in parts)
+        return "0 steps"
+    return ", ".join(text for _, text in parts)
 
 
 class TranscriptSink:

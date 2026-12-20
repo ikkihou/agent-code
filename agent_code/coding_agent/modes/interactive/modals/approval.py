@@ -9,7 +9,7 @@ from rich.text import Text
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
-from .....presentation import LiveArea, OutputChunk, Span, cap_preview_lines, style
+from .....presentation import LiveArea, OutputChunk, Span, cap_preview_lines
 from ....core.state import PromptRequest
 from ..chrome.panels import QuestionLine
 
@@ -25,10 +25,9 @@ def format_prompt_preview(request: PromptRequest) -> str:
 
 
 def format_prompt_question(request: PromptRequest) -> str:
-    """Format the single-line question header displayed in ``QuestionLine``."""
+    """Format the single-line question displayed in ``QuestionLine``."""
     if request.get("type") == "choice":
-        question = str(request.get("question") or "Choose:")
-        return f" {question}"
+        return str(request.get("question") or "Choose:")
     return str(request.get("message") or "Confirm?")
 
 
@@ -52,17 +51,8 @@ def build_prompt_options(request: PromptRequest) -> tuple[list[tuple[str, str]],
 
 
 def format_prompt_option(hotkey: str, description: str) -> Text:
-    """Format an interactive confirm/choice option with a highlighted shortcut key."""
-    if hotkey in ("y", "Y"):
-        key_style = style("prompt.key.yes")
-    elif hotkey in ("n", "N", "0"):
-        key_style = style("prompt.key.no")
-    else:
-        key_style = style("prompt.key")
-    label = Text()
-    label.append(f" {hotkey} ", style=key_style)
-    label.append(f" {description}", style=style("prompt.option"))
-    return label
+    """Format an interactive confirm/choice option as plain ``hotkey  label`` text."""
+    return Text(f"{hotkey}  {description}")
 
 
 def format_prompt_answer(request: PromptRequest, answer: str) -> OutputChunk:
@@ -143,15 +133,8 @@ class ApprovalController:
             ]
         )
         self._menu.highlighted = default_idx
-        self._menu.border_title = (
-            "󰘨 choose option · ↑↓/󰌑 select · esc cancel"
-            if request.get("type") == "choice"
-            else "󰒃 approval required · y/n or ↑↓/󰌑"
-        )
         self._menu.display = True
-        self._question_line.update(
-            Text(format_prompt_question(request), style=style("prompt.question.line"))
-        )
+        self._question_line.update(Text(format_prompt_question(request)))
         self._on_change()
 
     def resolve(self, option_index: int) -> None:

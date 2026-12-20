@@ -17,7 +17,6 @@ from .....presentation import (
     style,
     visible_width,
 )
-from ....core.compaction import ratio_bar
 from ....core.state import RuntimeState
 
 _MODE_LABELS: dict[str, str] = {
@@ -99,9 +98,9 @@ def read_git(cwd: Path | None, *, timeout: float = 0.4) -> GitInfo:
 
 
 def _format_token_count(tokens: int) -> str:
-    """Format a token count compactly (e.g. ``131072`` -> ``"131K"``, ``950`` -> ``"0.9K"``)."""
-    if tokens >= 100_000 or tokens % 1000 == 0:
-        return f"{tokens // 1000}K"
+    """Format a token count compactly (e.g. ``288000`` -> ``"288.0K"``, ``950`` -> ``"0.9K"``)."""
+    if tokens >= 1000:
+        return f"{tokens / 1000:.1f}K"
     return f"{tokens / 1000:.1f}K"
 
 
@@ -122,8 +121,14 @@ def _cwd_fragments(cwd: Path) -> list[StyleAndText]:
     return fragments
 
 
+def _mode_fragments(state: RuntimeState) -> list[StyleAndText]:
+    """Build the leading mode label for the prompt status panel."""
+    mode_key = state.permission_mode if state.permission_mode in _MODE_LABELS else "default"
+    return [(_toolbar_style(_MODE_TOKENS[mode_key]), _MODE_LABELS[mode_key])]
+
+
 def _context_fragments(state: RuntimeState) -> list[StyleAndText]:
-    """Build context budget progress bar fragments when a live budget is present."""
+    """Build the compact ``used (percent)`` context readout when a budget is present."""
     budget = state.context_budget
     if budget is None:
         return []
@@ -134,17 +139,16 @@ def _context_fragments(state: RuntimeState) -> list[StyleAndText]:
         token = "ctx.hot"
     else:
         token = "seg.ctx"
-    bar = ratio_bar(snap.usage_ratio, width=10)
-    return [(_toolbar_style(token), f"  {bar} ({_format_token_count(snap.window_tokens)})")]
+    used = _format_token_count(snap.estimated_tokens)
+    return [(_toolbar_style(token), f" {used} ({snap.usage_ratio:.0%})")]
 
 
 def _model_fragments(state: RuntimeState) -> list[StyleAndText]:
-    """Build right-aligned ``provider/model`` fragments."""
-    fragments: list[StyleAndText] = []
+    """Build ``model provider`` fragments for the prompt status panel."""
+    fragments: list[StyleAndText] = [(_toolbar_style("seg.model"), state.model)]
     if state.provider:
+        fragments.append((_toolbar_style("seg.sep"), " "))
         fragments.append((_toolbar_style("seg.provider"), state.provider))
-        fragments.append((_toolbar_style("seg.sep"), "/"))
-    fragments.append((_toolbar_style("seg.model"), state.model))
     return fragments
 
 
@@ -154,6 +158,12 @@ def _align_segments(
     width: int,
 ) -> list[StyleAndText]:
     """Join ``left`` and ``right`` fragment lists, right-aligning ``right`` within ``width``."""
+    if not left and not right:
+        return []
+    if not left:
+        return clip_fragments(right, width) if width > 0 else right
+    if not right:
+        return clip_fragments(left, width) if width > 0 else left
     if width <= 0:
         return [*left, (_toolbar_style("seg.gap"), "  "), *right]
 
@@ -172,6 +182,14 @@ def _align_segments(
     return [*left, (_toolbar_style("seg.gap"), " "), *clip_fragments(right, room)]
 
 
+def status_info_fragments(state: RuntimeState) -> list[StyleAndText]:
+    """Build fragments for the prompt status panel (mode, model, provider)."""
+    fragments = _mode_fragments(state)
+    fragments.append((_toolbar_style("seg.sep"), " · "))
+    fragments.extend(_model_fragments(state))
+    return fragments
+
+
 def bottom_toolbar(
     state: RuntimeState,
     *,
@@ -179,50 +197,25 @@ def bottom_toolbar(
     git: GitInfo | None = None,
     width: int = 0,
 ) -> list[StyleAndText]:
-    """Build styled text fragments for the bottom status bar."""
-    mode_key = state.permission_mode if state.permission_mode in _MODE_LABELS else "default"
-    mode = _MODE_LABELS[mode_key]
-    mode_token = _MODE_TOKENS[mode_key]
-
-    left: list[StyleAndText] = [(_toolbar_style(mode_token), f" {mode} ")]
+    """Build styled text fragments for the bottom status line (cwd, branch, context)."""
+    left: list[StyleAndText] = []
     if cwd is not None:
-        left.append((_toolbar_style("seg.sep"), " "))
-        left.append((_toolbar_style("seg.sep"), "│"))
-        left.append((_toolbar_style("seg.sep"), " "))
         left.extend(_cwd_fragments(cwd))
     if git is not None and git.branch:
-        left.append((_toolbar_style("seg.branch"), f"  git:{git.branch}"))
+        left.append((_toolbar_style("seg.sep"), ":"))
+        left.append((_toolbar_style("seg.branch"), git.branch))
         if git.dirty:
             left.append((_toolbar_style("seg.branch.dirty"), "*"))
-    left.extend(_context_fragments(state))
-
-    return _align_segments(left, _model_fragments(state), width)
+    return _align_segments(left, _context_fragments(state), width)
 
 
-def _append_context_segment(text: Text, piece: str, base_color: str) -> None:
-    """Render the context progress bar ``[####------] 42% (100K)`` with two-tone gauge colors."""
-    open_idx = piece.find("[")
-    close_idx = piece.find("]", open_idx + 1)
-    if open_idx < 0 or close_idx < 0:
-        text.append(piece, style=base_color)
-        return
-    text.append(piece[:open_idx], style=base_color)
-    text.append("[", style=style("status.ctx.bracket"))
-    inside = piece[open_idx + 1 : close_idx]
-    filled = inside.count("#")
-    empty = len(inside) - filled
-    if filled > 0:
-        text.append("#" * filled, style=f"bold {base_color}")
-    if empty > 0:
-        text.append("-" * empty, style=style("status.ctx.bracket"))
-    text.append("]", style=style("status.ctx.bracket"))
-    tail = piece[close_idx + 1 :]
-    paren_idx = tail.find("(")
-    if paren_idx >= 0:
-        text.append(tail[:paren_idx], style=f"bold {base_color}")
-        text.append(tail[paren_idx:], style=style("status.ctx.detail"))
-    else:
-        text.append(tail, style=base_color)
+def render_status_info(state: RuntimeState) -> Text:
+    """Render the prompt status panel line (mode · model provider)."""
+    text = Text()
+    for kind, piece in status_info_fragments(state):
+        token = kind.removeprefix("class:bottom-toolbar class:")
+        text.append(piece, style=_STATUS_COLORS.get(token, _STATUS_FG))
+    return text
 
 
 def render_status(
@@ -232,13 +225,9 @@ def render_status(
     git: GitInfo | None = None,
     width: int = 0,
 ) -> Text:
-    """Render the bottom status bar into a Rich ``Text`` object."""
+    """Render the bottom status line into a Rich ``Text`` object."""
     text = Text()
     for kind, piece in bottom_toolbar(state, cwd=cwd, git=git, width=width):
         token = kind.removeprefix("class:bottom-toolbar class:")
-        color = _STATUS_COLORS.get(token, _STATUS_FG)
-        if token in ("seg.ctx", "ctx.hot", "ctx.critical"):
-            _append_context_segment(text, piece, color.removeprefix("bold "))
-        else:
-            text.append(piece, style=color)
+        text.append(piece, style=_STATUS_COLORS.get(token, _STATUS_FG))
     return text

@@ -17,20 +17,6 @@ _MODE_CLASSES: dict[str, str] = {
     "fullAccess": "mode-full",
 }
 
-_MODE_TITLES: dict[str, str] = {
-    "default": " prompt · default",
-    "plan": " prompt · plan mode",
-    "fullAccess": " prompt · full access",
-}
-
-_MODE_PLACEHOLDERS: dict[str, str] = {
-    "default": "Ask anything · @file to mention · / for commands",
-    "plan": "Plan mode (read-only exploration) · describe what to architect...",
-    "fullAccess": "Full access (auto-approving tools) · @file to mention · / for commands",
-}
-
-_PROMPT_SUBTITLE = "󰌑 send · 󰌑 newline · ↑↓ history"
-
 
 class PromptInput(TextArea):
     """Multiline prompt editor (Enter submits, Alt+Enter/Shift+Enter inserts newline)."""
@@ -62,14 +48,11 @@ class PromptInput(TextArea):
             show_line_numbers=False,
             highlight_cursor_line=False,
             tab_behavior="focus",
-            placeholder=_MODE_PLACEHOLDERS["default"],
             name=name,
             id=id,
             classes=classes,
             disabled=disabled,
         )
-        self.border_title = _MODE_TITLES["default"]
-        self.border_subtitle = _PROMPT_SUBTITLE
         self.completion_handler: Callable[[str], bool] | None = None
         self.prompt_key_handler: Callable[[str], bool] | None = None
         self.paste_cache: PasteCache | None = None
@@ -117,10 +100,8 @@ class PromptInput(TextArea):
         return True
 
     def set_permission_mode(self, mode: str) -> None:
-        """Update the CSS border class, border title, and placeholder for the permission mode."""
+        """Track the permission mode CSS class on the prompt widget."""
         new_class = _MODE_CLASSES.get(mode, "mode-default")
-        self.border_title = _MODE_TITLES.get(mode, _MODE_TITLES["default"])
-        self.placeholder = _MODE_PLACEHOLDERS.get(mode, _MODE_PLACEHOLDERS["default"])
         if self._mode_class == new_class:
             return
         if self._mode_class is not None:

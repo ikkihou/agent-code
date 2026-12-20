@@ -848,7 +848,7 @@ def test_prompt_request_helpers_render_bottom_prompt_text() -> None:
         "default": 0,
     }
     assert format_prompt_preview(choice_request) == ""
-    assert format_prompt_question(choice_request) == " Pick one"
+    assert format_prompt_question(choice_request) == "Pick one"
 
 
 def test_prompt_request_helpers_render_detail_field() -> None:
@@ -968,18 +968,18 @@ def test_slash_completer_ignores_non_command_input() -> None:
 # ---- bottom status bar ------------------------------------------------------
 
 
-def test_bottom_toolbar_only_shows_mode_and_model() -> None:
+def test_status_info_shows_mode_model_and_provider() -> None:
     from agent_code.coding_agent import TodoItem
-    from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
+    from agent_code.coding_agent.modes.interactive.chrome.status import status_info_fragments
 
-    state = RuntimeState(permission_mode="plan", model="mock")
+    state = RuntimeState(permission_mode="plan", model="mock", provider="demo")
     state.todo_store = [TodoItem(content="task", status="in_progress", active_form="working")]
-    fragments = bottom_toolbar(state)
-    assert "".join(text for _style, text in fragments) == " plan   mock/mock"
+    fragments = status_info_fragments(state)
+    assert "".join(text for _style, text in fragments) == "plan · mock demo"
 
 
 def test_bottom_toolbar_shows_context_usage() -> None:
-    """With a live budget the toolbar gains a token bar; hot styling at threshold."""
+    """With a live budget the bottom line gains compact token/percent usage; hot styling at threshold."""
     from agent_code.coding_agent import ContextBudget
     from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
 
@@ -989,23 +989,25 @@ def test_bottom_toolbar_shows_context_usage() -> None:
     state.context_budget = budget
     fragments = bottom_toolbar(state)
     text = "".join(t for _s, t in fragments)
-    assert "[####------] 42% (100K)" in text
+    assert "42.0K (42%)" in text
     assert all("ctx.hot" not in s for s, _t in fragments)
     # Each segment carries its own color class.
-    assert any("mode.default" in s for s, _t in fragments)
-    assert any("seg.model" in s for s, _t in fragments)
     assert any("seg.ctx" in s for s, _t in fragments)
 
     # At/above the compact threshold the segment switches to the warning style.
     budget.reset(95_000)
     hot = bottom_toolbar(state)
-    assert "[##########] 95% (100K)" in "".join(t for _s, t in hot)
+    assert "95.0K (95%)" in "".join(t for _s, t in hot)
     assert any("ctx.critical" in s for s, _t in hot)
 
 
-def test_bottom_toolbar_mode_segment_tint_tracks_permission_mode() -> None:
-    """The mode segment's color class follows the permission mode."""
-    from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
+def test_status_info_mode_segment_tint_tracks_permission_mode() -> None:
+    """Every permission mode uses the blue mode accent."""
+    from agent_code.coding_agent.modes.interactive.chrome.status import (
+        render_status_info,
+        status_info_fragments,
+    )
+    from agent_code.coding_agent.modes.interactive.theme import PALETTE
 
     for mode, cls in [
         ("default", "mode.default"),
@@ -1013,7 +1015,9 @@ def test_bottom_toolbar_mode_segment_tint_tracks_permission_mode() -> None:
         ("fullAccess", "mode.full"),
     ]:
         state = RuntimeState(permission_mode=mode, model="mock")
-        assert any(cls in s for s, _t in bottom_toolbar(state)), mode
+        assert any(cls in s for s, _t in status_info_fragments(state)), mode
+        rendered = render_status_info(state)
+        assert any(PALETTE.blue in str(span.style) for span in rendered.spans), mode
 
 
 def test_bottom_toolbar_omits_context_without_budget() -> None:
@@ -1023,3 +1027,4 @@ def test_bottom_toolbar_omits_context_without_budget() -> None:
     state = RuntimeState(permission_mode="default", model="mock")
     text = "".join(t for _s, t in bottom_toolbar(state))
     assert "tokens" not in text
+    assert "K (" not in text

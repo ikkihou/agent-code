@@ -35,7 +35,7 @@ from ...core.agent_session import (
 )
 from ...core.session_manager import Session
 from ...core.state import PromptRequest
-from .chrome.panels import LivePanel, QuestionLine, StatusBar
+from .chrome.panels import LivePanel, QuestionLine, StatusBar, StatusInfo
 from .input.completer import CompletionSource
 from .input.completion_menu import CompletionController
 from .input.paste import PasteCache
@@ -123,7 +123,9 @@ class AgentApp(App[None]):
             yield LivePanel(id="live")
             yield QuestionLine(id="question")
             yield OptionList(id="completion")
-            yield PromptInput(id="prompt")
+            with Vertical(id="prompt-card"):
+                yield PromptInput(id="prompt")
+                yield StatusInfo(self._agent_session.state, id="status-info")
             yield StatusBar(self._agent_session.state, self._agent_session.cwd, id="status")
 
     def get_default_screen(self) -> Screen[None]:
@@ -248,13 +250,14 @@ class AgentApp(App[None]):
         live_panel.update(render_live(self._live, max(width, 1), time.monotonic()))
 
     def _sync_status(self) -> None:
-        """Sync the PromptInput border class and StatusBar with ``RuntimeState``."""
+        """Sync the PromptInput mode class, status panel, and bottom status line."""
         if not self.is_running:
             return
         try:
             self.query_one(PromptInput).set_permission_mode(
                 self._agent_session.state.permission_mode
             )
+            self.query_one(StatusInfo).refresh_status()
             self.query_one(StatusBar).refresh_status()
         except Exception:
             return

@@ -29,6 +29,7 @@ PaletteSlot = Literal[
     "faint",
     "accent",
     "accent_alt",
+    "blue",
     "success",
     "warning",
     "error",
@@ -62,6 +63,7 @@ class Palette:
     # Accents
     accent: str = "#ffc799"
     accent_alt: str = "#99ffe4"
+    blue: str = "#7aa2f7"
 
     # Semantic indicators
     success: str = "#99ffe4"
@@ -72,7 +74,7 @@ class Palette:
     # Badges, selection, and prompt echo
     on_accent: str = "#000000"
     selection: str = "#333333"
-    echo: str = "#1c1c1c"
+    echo: str = "#1f1a17"
 
     def css_variables(self) -> dict[str, str]:
         """Export custom CSS variables not already covered by Textual's standard Theme slots."""
@@ -133,17 +135,17 @@ TOKENS: dict[str, StyleToken] = {
     "banner.logo.1": StyleToken(fg="info", bold=True),
     "banner.logo.2": StyleToken(fg="accent_alt", bold=True),
     # Status bar
-    "status.mode.default": StyleToken(fg="on_accent", bg="accent", bold=True),
-    "status.mode.plan": StyleToken(fg="on_accent", bg="warning", bold=True),
-    "status.mode.full": StyleToken(fg="on_accent", bg="error", bold=True),
+    "status.mode.default": StyleToken(fg="blue"),
+    "status.mode.plan": StyleToken(fg="blue"),
+    "status.mode.full": StyleToken(fg="blue"),
     "status.branch.dirty": StyleToken(fg="warning", bold=True),
-    "status.branch": StyleToken(fg="success"),
-    "status.project": StyleToken(fg="accent", bold=True),
+    "status.branch": StyleToken(fg="muted"),
+    "status.project": StyleToken(fg="muted"),
     "status.cwd": StyleToken(fg="muted"),
-    "status.model": StyleToken(fg="accent_alt", bold=True),
+    "status.model": StyleToken(fg="fg", bold=True),
     "status.provider": StyleToken(fg="muted"),
     "status.sep": StyleToken(fg="faint"),
-    "status.ctx": StyleToken(fg="info"),
+    "status.ctx": StyleToken(fg="muted"),
     "status.ctx.hot": StyleToken(fg="warning", bold=True),
     "status.ctx.critical": StyleToken(fg="error", bold=True),
     "status.ctx.bracket": StyleToken(fg="faint"),
@@ -171,9 +173,9 @@ TOKENS: dict[str, StyleToken] = {
     "diff.context": StyleToken(fg="muted"),
     # Thinking blocks
     "thinking.mark": StyleToken(fg="accent_alt", bold=True),
-    "thinking.label": StyleToken(fg="muted", italic=True),
-    "thinking.duration": StyleToken(fg="faint", italic=True),
-    "thinking.body": StyleToken(fg="muted", italic=True),
+    "thinking.label": StyleToken(fg="accent"),
+    "thinking.duration": StyleToken(fg="faint"),
+    "thinking.body": StyleToken(fg="muted"),
     # Tool call blocks
     "tool.mark.ok": StyleToken(fg="success", bold=True),
     "tool.mark.error": StyleToken(fg="error", bold=True),
@@ -183,9 +185,17 @@ TOKENS: dict[str, StyleToken] = {
     "tool.sep": StyleToken(fg="faint"),
     "tool.summary": StyleToken(fg="info"),
     "tool.suffix": StyleToken(fg="warning", italic=True),
+    "tool.explore.arrow": StyleToken(fg="muted"),
+    "tool.explore.label": StyleToken(fg="muted"),
+    "tool.explore.count": StyleToken(fg="muted", bold=True),
+    "tool.explore.error": StyleToken(fg="error", bold=True),
     # Step groups
     "step.mark": StyleToken(fg="accent_alt", bold=True),
     "step.empty": StyleToken(fg="muted"),
+    "step.commands": StyleToken(fg="accent", bold=True),
+    "step.edits": StyleToken(fg="accent_alt", bold=True),
+    "step.thoughts": StyleToken(fg="muted", italic=True),
+    "step.reads": StyleToken(fg="info"),
     "step.thinking": StyleToken(fg="muted", italic=True),
     "step.sep": StyleToken(fg="faint"),
     "step.tools": StyleToken(fg="accent", bold=True),
@@ -204,7 +214,7 @@ TOKENS: dict[str, StyleToken] = {
     "detail.args.empty": StyleToken(fg="faint"),
     "result.label": StyleToken(fg="muted", bold=True),
     "result.label.error": StyleToken(fg="error", bold=True),
-    "result": StyleToken(fg="fg"),
+    "result": StyleToken(fg="muted"),
     "result.error": StyleToken(fg="error"),
     # Prompts / approval
     "prompt.key.yes": StyleToken(fg="success", bold=True),

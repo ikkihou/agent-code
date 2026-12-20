@@ -16,15 +16,19 @@ from textual.driver import Driver
 from textual.events import MouseDown, MouseEvent, MouseMove, MouseUp
 from textual.geometry import Offset
 from textual.selection import Selection
-from textual.widgets import OptionList
+from textual.widgets import Collapsible, OptionList, Static
 
 from agent_code.coding_agent import AgentSession, RuntimeState, SlashContext, default_slash_registry
 from agent_code.coding_agent.modes.interactive.app import AgentApp
-from agent_code.coding_agent.modes.interactive.chrome.status import render_status
+from agent_code.coding_agent.modes.interactive.chrome.status import (
+    render_status,
+    render_status_info,
+)
 from agent_code.coding_agent.modes.interactive.input.completer import CompletionSource
 from agent_code.coding_agent.modes.interactive.input.prompt import PromptInput
 from agent_code.coding_agent.modes.interactive.transcript.block_log import BLOCK_GUTTER, BlockLog
 from agent_code.coding_agent.modes.interactive.transcript.blocks import (
+    ExplorationBlock,
     StepBlock,
     TextBlock,
     ThinkingBlock,
@@ -69,10 +73,12 @@ def test_chunk_to_text_plain_passthrough() -> None:
 
 
 def test_render_status_shows_mode_model_and_context() -> None:
-    state = RuntimeState(permission_mode="plan", model="mock")
-    plain = render_status(state).plain
-    assert "plan" in plain
-    assert "mock" in plain
+    state = RuntimeState(permission_mode="plan", model="mock", provider="mock")
+    info = render_status_info(state).plain
+    assert "plan" in info
+    assert "mock" in info
+    status = render_status(state, cwd=Path("/tmp/project")).plain
+    assert "/tmp/project" in status
 
 
 # ---- completion ------------------------------------------------------------
@@ -441,8 +447,9 @@ def test_app_replays_structured_items_as_collapsibles(tmp_path: Path) -> None:
         app = _make_app(tmp_path, initial_transcript=items)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            assert app.query_one(ThinkingBlock).collapsed is True
-            assert app.query_one(ToolCallBlock).collapsed is True
+            assert app.query_one(StepBlock).collapsed is True
+            assert app.query_one(ThinkingBlock).collapsed is False
+            assert app.query_one(ToolCallBlock).collapsed is False
             assert "intro" in _log_text(app)
 
     asyncio.run(run())
@@ -521,7 +528,7 @@ def test_block_selection_handles_wrapped_lines(tmp_path: Path) -> None:
 
     async def run() -> None:
         app = _make_app(tmp_path)
-        async with app.run_test(size=(30, 12)) as pilot:
+        async with app.run_test(size=(30, 20)) as pilot:
             await pilot.pause()
             log = app.query_one(BlockLog)
             paragraph = (
@@ -625,14 +632,15 @@ def test_step_block_title_is_selectable(tmp_path: Path) -> None:
             block = app.query_one(TextBlock)
             assert title.allow_select is True
 
-            x = title.region.x + 2
+            # Skip the one-cell title padding and the collapse glyph, starting on "1".
+            x = title.region.x + 3
             y = title.region.y
             _send_mouse(app, MouseDown, x, y, button=1)
             bx = block.region.x + 3
             by = block.region.y + 1
             _send_mouse(app, MouseMove, bx, by, delta_y=by - y, button=1)
             await pilot.pause()
-            assert app.screen.get_selected_text() == "✻ 1 thinking\nafter step"
+            assert app.screen.get_selected_text() == "1 thought\nafter step"
             _send_mouse(app, MouseUp, bx, by, button=1)
             await pilot.pause()
 
@@ -723,8 +731,8 @@ def test_drag_selection_auto_scroll_up_keeps_anchor(tmp_path: Path) -> None:
 # ---- foldable blocks -------------------------------------------------------
 
 
-def test_app_renders_thinking_and_tool_as_collapsed_blocks(tmp_path: Path) -> None:
-    """Thinking and tool calls mount as collapsed collapsibles; expanding updates them."""
+def test_app_renders_thinking_and_tool_blocks_expanded_inside_step(tmp_path: Path) -> None:
+    """Thinking and tool blocks mount expanded inside the collapsed step; toggling works."""
 
     async def run() -> None:
         app = _make_app(tmp_path)
@@ -737,16 +745,16 @@ def test_app_renders_thinking_and_tool_as_collapsed_blocks(tmp_path: Path) -> No
 
             thinking = app.query_one(ThinkingBlock)
             tool = app.query_one(ToolCallBlock)
-            assert thinking.collapsed is True
-            assert tool.collapsed is True
+            assert thinking.collapsed is False
+            assert tool.collapsed is False
             # The static text landed in between, in order.
             assert "the answer" in _log_text(app)
 
-            thinking.collapsed = False
-            tool.collapsed = False
+            thinking.collapsed = True
+            tool.collapsed = True
             await pilot.pause()
-            assert thinking.collapsed is False
-            assert tool.collapsed is False
+            assert thinking.collapsed is True
+            assert tool.collapsed is True
 
     asyncio.run(run())
 
@@ -758,7 +766,7 @@ def test_thinking_block_shows_duration_in_title(tmp_path: Path) -> None:
             await pilot.pause()
             app._commit_item(ThinkingItem("pondering", duration=2.3))
             await pilot.pause()
-            assert app.query_one(ThinkingBlock).title == "✻ Thought for 2.3s"
+            assert app.query_one(ThinkingBlock).title == "Thought: 2.3s"
 
     asyncio.run(run())
 
@@ -770,7 +778,7 @@ def test_thinking_title_uses_milliseconds_under_a_second(tmp_path: Path) -> None
             await pilot.pause()
             app._commit_item(ThinkingItem("pondering", duration=0.184))
             await pilot.pause()
-            assert app.query_one(ThinkingBlock).title == "✻ Thought for 184ms"
+            assert app.query_one(ThinkingBlock).title == "Thought: 184ms"
 
     asyncio.run(run())
 
@@ -790,17 +798,147 @@ def test_tool_title_summarizes_the_command_argument(tmp_path: Path) -> None:
             )
             await pilot.pause()
             block = app.query_one(ToolCallBlock)
-            assert block.title == "✓ bash · rg -n foo src"
+            assert block.title == "$ rg -n foo src"
             assert block.has_class("ok")
 
     asyncio.run(run())
 
 
-def test_footer_aligns_the_model_on_the_right() -> None:
+def test_footer_aligns_context_usage_on_the_right() -> None:
+    from agent_code.coding_agent import ContextBudget
+
     state = RuntimeState(permission_mode="default", model="mock", provider="anthropic")
+    budget = ContextBudget(100_000)
+    budget.reset(42_000)
+    state.context_budget = budget
     plain = render_status(state, cwd=Path("/tmp/project"), width=80).plain
-    assert plain.endswith("anthropic/mock")
+    assert plain.startswith("/tmp/project")
+    assert plain.endswith("42.0K (42%)")
     assert len(plain) == 80
+
+
+def test_prompt_card_wraps_input_and_status_panel(tmp_path: Path) -> None:
+    from textual.containers import Vertical
+
+    from agent_code.coding_agent.modes.interactive.chrome.panels import StatusBar, StatusInfo
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            card = app.query_one("#prompt-card", Vertical)
+            info = app.query_one(StatusInfo)
+            prompt = app.query_one(PromptInput)
+            status = app.query_one(StatusBar)
+            assert card.styles.border_left[0] != ""
+            assert card.styles.background.is_transparent is False
+            assert card.styles.padding.top == 1
+            assert info.styles.border_left[0] == ""
+            assert info.styles.background.is_transparent is True
+            assert prompt.styles.background.is_transparent is True
+            assert prompt.parent is card
+            assert info.parent is card
+            assert "default · mock mock" in str(info.content)
+            # Input and model line share the card content edge; cwd sits slightly left.
+            assert prompt.content_region.x == info.content_region.x
+            assert status.content_region.x < prompt.content_region.x
+
+    asyncio.run(run())
+
+
+def test_step_block_expands_into_thought_command_and_explored_rows(tmp_path: Path) -> None:
+    """Expanded StepBlock internals match the reference transcript layout."""
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 34)) as pilot:
+            await pilot.pause()
+            app._commit_item(ThinkingItem("inspect status\nsecond line", duration=1.6))
+            app._commit_item(
+                ToolCallItem(
+                    name="bash",
+                    args_preview='{"command": "git status --short"}',
+                    status="ok",
+                    args_full='{"command": "git status --short"}',
+                    result=" M a.py",
+                )
+            )
+            for path in ("a.py", "b.py"):
+                app._commit_item(
+                    ToolCallItem(
+                        name="read_file",
+                        args_preview=f'{{"path": "{path}"}}',
+                        status="ok",
+                        args_full=f'{{"path": "{path}"}}',
+                        result="...",
+                    )
+                )
+            await pilot.pause()
+            step = app.query_one(StepBlock)
+            assert step.title == "1 command, 1 thought, 2 reads"
+            assert step.collapsed is True
+            step.collapsed = False
+            await pilot.pause()
+
+            thinking = app.query_one(ThinkingBlock)
+            tool = app.query_one(ToolCallBlock)
+            exploration = app.query_one(ExplorationBlock)
+            assert thinking.title == "Thought: 1.6s"
+            assert thinking.collapsed is False
+            assert tool.title == "$ git status --short"
+            assert tool.collapsed is False
+            assert str(exploration.render()) == "→ Explored: 2 reads"
+
+            thought_body = list(thinking.query(Static))[-1]
+            thought_selection = thought_body.get_selection(Selection(Offset(0, 0), None))
+            assert thought_selection is not None
+            assert "inspect status\nsecond line" in thought_selection[0]
+            tool_body = list(tool.query(Static))[-1]
+            tool_selection = tool_body.get_selection(Selection(Offset(0, 0), None))
+            assert tool_selection is not None
+            assert tool_selection[0] == " M a.py"
+            row = exploration.get_selection(Selection(Offset(0, 0), None))
+            assert row is not None
+            assert row[0] == "→ Explored: 2 reads"
+
+    asyncio.run(run())
+
+
+def test_step_block_header_is_a_padded_strip_and_items_have_rails(tmp_path: Path) -> None:
+    """Step headers use a panel strip; expanded thought/command items hang off left rails."""
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            app._commit_item(ThinkingItem("pondered"))
+            await pilot.pause()
+            step = app.query_one(StepBlock)
+            title = step._title
+            contents = step.query_one(Collapsible.Contents)
+            thinking = app.query_one(ThinkingBlock)
+            assert title.styles.padding.left == 1
+            assert title.styles.padding.right == 1
+            assert title.styles.padding.top == 0
+            assert title.styles.padding.bottom == 0
+            assert title.styles.background.is_transparent is True
+            from textual.color import Color
+
+            from agent_code.coding_agent.modes.interactive.theme import PALETTE
+
+            assert title.styles.color == Color.parse(PALETTE.muted)
+            await pilot.hover(title)
+            await pilot.pause()
+            assert title.styles.color == Color.parse(PALETTE.fg)
+            assert title.styles.background.is_transparent is True
+            assert contents.styles.border_left[0] == ""
+            assert contents.styles.padding.top == 1
+            assert thinking.styles.border_left[0] != ""
+            assert thinking.styles.background.is_transparent
+            thought_contents = thinking.query_one(Collapsible.Contents)
+            assert thought_contents.styles.padding.top == 1
+
+    asyncio.run(run())
 
 
 def test_thinking_block_is_borderless_and_transparent(tmp_path: Path) -> None:
@@ -869,13 +1007,21 @@ def test_code_block_keeps_one_blank_row_between_prose(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
-def test_format_step_title_counts_thinking_and_tools() -> None:
-    assert format_step_title(1, 0) == "✻ 1 thinking"
-    assert format_step_title(2, 0) == "✻ 2 thinking"
-    assert format_step_title(0, 1) == "✻ 1 tool"
-    assert format_step_title(0, 3) == "✻ 3 tools"
-    assert format_step_title(1, 1) == "✻ 1 thinking, 1 tool"
-    assert format_step_title(2, 3) == "✻ 2 thinking, 3 tools"
+def test_format_step_title_counts_categories() -> None:
+    assert format_step_title() == "0 steps"
+    assert format_step_title(commands=1) == "1 command"
+    assert format_step_title(edits=2) == "2 edits"
+    assert format_step_title(thoughts=1) == "1 thought"
+    assert format_step_title(reads=1) == "1 read"
+    assert format_step_title(tools=3) == "3 tools"
+    assert (
+        format_step_title(commands=5, thoughts=6, reads=5, tools=3)
+        == "5 commands, 6 thoughts, 5 reads, 3 tools"
+    )
+    assert (
+        format_step_title(commands=74, edits=16, thoughts=69, reads=34, tools=1)
+        == "74 commands, 16 edits, 69 thoughts, 34 reads, 1 tool"
+    )
 
 
 def test_step_block_mounts_immediately_and_updates_counts_between_texts(
@@ -895,7 +1041,7 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
             steps = list(log.query(StepBlock))
             assert len(steps) == 1
             assert steps[0].collapsed is True
-            assert steps[0].title == "✻ 1 thinking"
+            assert steps[0].title == "1 thought"
 
             # Subsequent tool calls and thinking before any text dynamically update the
             # same StepBlock in place.
@@ -904,24 +1050,34 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
             )
             await pilot.pause()
             assert len(log.query(StepBlock)) == 1
-            assert steps[0].title == "✻ 1 thinking, 1 tool"
+            assert steps[0].title == "1 command, 1 thought"
 
             app._commit_item(ThinkingItem("step 2 reasoning", duration=1.1))
             app._commit_item(
                 ToolCallItem(name="read_file", args_preview='{"path": "a.py"}', status="ok")
             )
+            app._commit_item(
+                ToolCallItem(name="read_file", args_preview='{"path": "b.py"}', status="ok")
+            )
             await pilot.pause()
             assert len(log.query(StepBlock)) == 1
-            assert steps[0].title == "✻ 2 thinking, 2 tools"
+            assert steps[0].title == "1 command, 2 thoughts, 2 reads"
             assert [type(w) for w in steps[0].step_widgets] == [
                 ThinkingBlock,
                 ToolCallBlock,
                 ThinkingBlock,
-                ToolCallBlock,
+                ExplorationBlock,
             ]
             assert len(steps[0].query(ThinkingBlock)) == 2
-            assert len(steps[0].query(ToolCallBlock)) == 2
-            assert all(w.collapsed is True for w in steps[0].step_widgets)
+            assert len(steps[0].query(ToolCallBlock)) == 1
+            exploration = steps[0].query_one(ExplorationBlock)
+            assert exploration.read_count == 2
+            assert str(exploration.render()) == "→ Explored: 2 reads"
+            assert all(
+                w.collapsed is False
+                for w in steps[0].step_widgets
+                if isinstance(w, Collapsible)
+            )
 
             # Text closes the current StepBlock; the next tool call after text opens a new one.
             app._commit_item(OutputChunk("intermediate explanation\n\n", format="markdown"))
@@ -931,8 +1087,8 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
             await pilot.pause()
             steps = list(log.query(StepBlock))
             assert len(steps) == 2
-            assert steps[0].title == "✻ 2 thinking, 2 tools"
-            assert steps[1].title == "✻ 1 tool"
+            assert steps[0].title == "1 command, 2 thoughts, 2 reads"
+            assert steps[1].title == "1 edit"
             assert [type(child) for child in log.children] == [
                 StepBlock,
                 TextBlock,
@@ -1385,14 +1541,18 @@ def test_ctrl_o_toggles_latest_collapsible_block_and_formats_edit_diff(
             )
             await pilot.pause()
             block = app.query_one(ToolCallBlock)
-            assert block.collapsed is True
-
-            await pilot.press("ctrl+o")
-            await pilot.pause()
+            step = app.query_one(StepBlock)
+            assert step.collapsed is True
             assert block.collapsed is False
 
             await pilot.press("ctrl+o")
             await pilot.pause()
+            assert step.collapsed is False
+            assert block.collapsed is False
+
+            await pilot.press("ctrl+o")
+            await pilot.pause()
+            assert step.collapsed is True
             assert block.collapsed is True
 
     asyncio.run(run())
@@ -1508,7 +1668,8 @@ def test_resume_command_direct_switches_and_hot_reloads_session(tmp_path: Path) 
             assert "design architecture" in text
             assert "here is the plan" in text
             assert f"Resumed session {target.session_id}" in text
-            assert app.query_one(ThinkingBlock).collapsed is True
+            assert app.query_one(StepBlock).collapsed is True
+            assert app.query_one(ThinkingBlock).collapsed is False
 
             # Preferences and UI mode border updated from the resumed session.
             assert app.agent_session.state.permission_mode == "plan"
@@ -1893,7 +2054,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
 
 
 def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
-    """Expanded tool calls format bash commands with '$ ' and dict args as key: value lines."""
+    """Bash body is its output; diff/dict tools format structured details without labels."""
     import json
 
     from agent_code.coding_agent.modes.interactive.theme import PALETTE
@@ -1908,11 +2069,9 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
             result="1 passed",
         )
     )
-    assert "$ pytest -q" in bash_detail.plain
-    assert "timeout: 30" in bash_detail.plain
-    assert "result:\n1 passed" in bash_detail.plain
-    styles = [str(span.style) for span in bash_detail.spans]
-    assert any(PALETTE.accent in s for s in styles)
+    assert bash_detail.plain == "1 passed"
+    bash_styles = [str(span.style) for span in bash_detail.spans]
+    assert any(PALETTE.muted in s for s in bash_styles)
 
     read_detail = _format_tool_detail(
         ToolCallItem(
@@ -1925,6 +2084,8 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
     )
     assert "path: missing.py" in read_detail.plain
     assert "limit: 50" in read_detail.plain
+    assert "File not found" in read_detail.plain
+    assert "result:" not in read_detail.plain
     err_styles = [str(span.style) for span in read_detail.spans]
     assert any(PALETTE.error in s for s in err_styles)
 
@@ -1963,10 +2124,10 @@ def test_markdown_fragments_use_palette_panel_background_for_code() -> None:
     assert not any("#272822" in s for s in styles)
 
 
-def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
+def test_prompt_input_is_minimal_and_collapsible_spans_track_state(
     tmp_path: Path,
 ) -> None:
-    """PromptInput updates its border_title and placeholder per mode; collapsibles use multi-tone spans."""
+    """PromptInput shows no border titles or placeholder hints; mode classes still track."""
     from textual.content import Content
 
     async def run() -> None:
@@ -1974,18 +2135,22 @@ def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             prompt = app.query_one(PromptInput)
-            assert "default" in str(prompt.border_title)
-            assert "󰌑 send" in str(prompt.border_subtitle)
-            assert "@file" in str(prompt.placeholder)
+            assert not prompt.border_title
+            assert not prompt.border_subtitle
+            assert prompt.placeholder == ""
+            assert prompt.has_class("mode-default")
 
             await pilot.press("shift+tab")
             await pilot.pause()
-            assert "plan mode" in str(prompt.border_title)
-            assert "Plan mode" in str(prompt.placeholder)
+            assert prompt.has_class("mode-plan")
+            assert not prompt.border_title
+            assert prompt.placeholder == ""
 
             await pilot.press("shift+tab")
             await pilot.pause()
-            assert "full access" in str(prompt.border_title)
+            assert prompt.has_class("mode-full")
+            assert not prompt.border_title
+            assert prompt.placeholder == ""
 
             app._commit_item(ThinkingItem("deep thought", duration=0.45))
             app._commit_item(
@@ -2003,9 +2168,11 @@ def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
             tc = app.query_one(ToolCallBlock)
             assert step._title.collapsed_symbol == "󰅂"
             assert step._title.expanded_symbol == "󰅀"
-            assert isinstance(step._title.label, Content) and len(step._title.label.spans) >= 4
-            assert isinstance(tb._title.label, Content) and len(tb._title.label.spans) >= 3
-            assert isinstance(tc._title.label, Content) and len(tc._title.label.spans) >= 4
+            assert tb._title.collapsed_symbol == ""
+            assert tc._title.collapsed_symbol == ""
+            assert isinstance(step._title.label, Content) and len(step._title.label.spans) == 0
+            assert isinstance(tb._title.label, Content) and len(tb._title.label.spans) >= 2
+            assert isinstance(tc._title.label, Content) and len(tc._title.label.spans) >= 2
 
     asyncio.run(run())
 
