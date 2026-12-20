@@ -438,6 +438,7 @@ def test_ui_is_split_into_subpackages() -> None:
         "__init__.py",
         "app.py",
         "mode.py",
+        "selection.py",
         "theme.py",
         "chrome",
         "input",

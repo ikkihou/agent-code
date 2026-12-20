@@ -8,7 +8,9 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.content import Content
 from textual.selection import Selection
+from textual.widget import Widget
 from textual.widgets import Collapsible, Static
+from textual.widgets._collapsible import CollapsibleTitle
 
 from .....presentation import (
     OutputChunk,
@@ -38,41 +40,54 @@ def _format_thinking_title(duration: float) -> str:
     return f"✻ Thought for {_duration_label(duration)}"
 
 
-def _extract_visual_selection(selection: Selection, lines: list[str]) -> str | None:
-    """Extract selected text across wrapped visual lines with bounds clamping."""
-    count = len(lines)
-    if count == 0:
+def _extract_logical_selection(selection: Selection, text: str) -> str | None:
+    """Extract selected text from logical lines with bounds clamping.
+
+    Textual reports selection offsets against logical lines (wrapped visual rows
+    share the logical line's ``y``), so slice the rendered plain text rather than
+    per-row render lines. Trailing padding is trimmed and a trailing newline from
+    the widget content is omitted so adjacent widgets join with a single newline.
+    """
+    if not text:
+        return None
+    lines = [line.rstrip() for line in text.split("\n")]
+    if not lines:
         return None
 
     start = selection.start
     end = selection.end
     sy, sx = (start.y, start.x) if start is not None else (0, 0)
-    ey, ex = (count - 1, len(lines[-1])) if end is None else (end.y, end.x)
+    ey, ex = (len(lines) - 1, len(lines[-1])) if end is None else (end.y, end.x)
 
     if (ey, ex) < (sy, sx):
         sy, sx, ey, ex = ey, ex, sy, sx
-    if sy >= count:
+    if sy >= len(lines):
         return None
     sy = max(0, sy)
-    ey = min(count - 1, max(0, ey))
+    ey = min(len(lines) - 1, max(0, ey))
+    sx = max(0, sx)
+    ex = max(0, ex)
 
     if sy == ey:
         return lines[sy][sx:ex]
     parts = [lines[sy][sx:], *lines[sy + 1 : ey], lines[ey][:ex]]
-    return "\n".join(parts)
+    return "\n".join(parts).rstrip("\n")
+
+
+def _selection_from_rendered(
+    selection: Selection, rendered: object
+) -> tuple[str, str] | None:
+    """Return ``(selected_text, "\\n")`` extracted from a widget's rendered content."""
+    text = _extract_logical_selection(selection, str(rendered))
+    return None if text is None else (text, "\n")
 
 
 class _SelectableStatic(Static):
-    """Static widget that extracts text selections from rendered visual lines."""
+    """Static widget that extracts text selections from its rendered content."""
 
     def get_selection(self, selection: Selection) -> tuple[str, str] | None:
         """Return ``(selected_text, "\\n")`` for the current mouse selection."""
-        height = self.size.height
-        if height <= 0:
-            return None
-        lines = [self.render_line(y).text.rstrip() for y in range(height)]
-        text = _extract_visual_selection(selection, lines)
-        return None if text is None else (text, "\n")
+        return _selection_from_rendered(selection, self._render())
 
 
 class TextBlock(_SelectableStatic):
@@ -172,8 +187,53 @@ def _apply_styled_label(block: Collapsible, styled: Content) -> None:
     block._title.label = styled
 
 
+class _SelectableCollapsibleTitle(CollapsibleTitle):
+    """Collapsible title that supports text selection."""
+
+    ALLOW_SELECT = True
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        """Return ``(selected_text, "\\n")`` for the current mouse selection."""
+        return _selection_from_rendered(selection, self._render())
+
+
 class _StyledTitleCollapsible(Collapsible):
     """Collapsible widget that keeps a multi-toned Content title label synced."""
+
+    def __init__(
+        self,
+        *children: Widget,
+        title: str = "Toggle",
+        collapsed: bool = True,
+        collapsed_symbol: str = "▶",
+        expanded_symbol: str = "▼",
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+        disabled: bool = False,
+    ) -> None:
+        super().__init__(
+            *children,
+            title=title,
+            collapsed=collapsed,
+            collapsed_symbol=collapsed_symbol,
+            expanded_symbol=expanded_symbol,
+            name=name,
+            id=id,
+            classes=classes,
+            disabled=disabled,
+        )
+        # Collapsible constructs its title internally; swap in a selectable title so
+        # StepBlock / ThinkingBlock / ToolCallBlock headers can be selected and copied.
+        self._title = _SelectableCollapsibleTitle(
+            label=title,
+            collapsed_symbol=collapsed_symbol,
+            expanded_symbol=expanded_symbol,
+            collapsed=collapsed,
+        )
+        styled = getattr(self, "_styled_label", None)
+        if styled is not None:
+            _apply_styled_label(self, styled)
 
     def _watch_title(self, title: str) -> None:
         """Keep the multi-toned Content label synced when ``title`` changes."""

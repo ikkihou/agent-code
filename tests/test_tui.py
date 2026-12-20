@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import cast
 
 from textual.driver import Driver
+from textual.events import MouseDown, MouseEvent, MouseMove, MouseUp
 from textual.geometry import Offset
 from textual.selection import Selection
 from textual.widgets import OptionList
@@ -450,6 +451,35 @@ def test_app_replays_structured_items_as_collapsibles(tmp_path: Path) -> None:
 # ---- block-log selection ---------------------------------------------------
 
 
+def _send_mouse(
+    app: AgentApp,
+    event_cls: type[MouseEvent],
+    x: int,
+    y: int,
+    *,
+    delta_y: int = 0,
+    button: int = 0,
+) -> None:
+    """Post a mouse event at screen coordinates, like a real drag gesture."""
+    widget, _ = app.screen.get_widget_at(x, y)
+    app.mouse_position = Offset(x, y)
+    app.screen._forward_event(
+        event_cls(
+            widget,
+            x,
+            y,
+            0,
+            delta_y,
+            button,
+            False,
+            False,
+            False,
+            screen_x=x,
+            screen_y=y,
+        )
+    )
+
+
 def test_block_log_selects_text(tmp_path: Path) -> None:
     async def run() -> None:
         app = _make_app(tmp_path)
@@ -487,30 +517,41 @@ def test_block_log_selects_across_lines(tmp_path: Path) -> None:
 
 
 def test_block_selection_handles_wrapped_lines(tmp_path: Path) -> None:
-    """Regression: a paragraph that wraps to more visual rows than logical lines must
-    not raise IndexError when the selection starts on wrapped row 1."""
+    """Wrapped visual rows share one logical line; selection offsets map to logical text."""
 
     async def run() -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(30, 12)) as pilot:
             await pilot.pause()
             log = app.query_one(BlockLog)
-            log.append_chunk(
-                OutputChunk(
-                    "当前分支 master（与 origin/master 同步），工作区有 9 个已修改文件 "
-                    "+ 1 个未跟踪目录，未暂存。\n"
-                )
+            paragraph = (
+                "当前分支 master（与 origin/master 同步），工作区有 9 个已修改文件 "
+                "+ 1 个未跟踪目录，未暂存。\n"
             )
+            log.append_chunk(OutputChunk(paragraph))
             await pilot.pause()
             block = app.query_one(TextBlock)
-            assert block.size.height >= 2  # the paragraph wrapped
+            assert block.size.height >= 3  # the paragraph wrapped onto multiple rows
+            line = paragraph.splitlines()[0]
 
-            # First widget of a multi-widget selection: from wrapped row 1 to its end.
-            app.screen.selections = {block: Selection(Offset(0, 1), None)}
+            row1_widget, row1 = app.screen.get_widget_and_offset_at(
+                block.region.x + 1, block.region.y + 1
+            )
+            assert row1_widget is block and row1 is not None and row1.y == 0
+            app.screen.selections = {block: Selection(row1, None)}
             await pilot.pause()
+            assert app.screen.get_selected_text() == line[row1.x :]
 
-            selected = app.screen.get_selected_text()
-            assert selected is not None and selected != ""
+            row2_widget, row2 = app.screen.get_widget_and_offset_at(
+                block.region.x + 1, block.region.y + 2
+            )
+            assert row2_widget is block and row2 is not None and row2.y == 0
+            result = block.get_selection(Selection.from_offsets(row1, row2))
+            assert result is not None
+            assert result[0] == line[row1.x : row2.x]
+
+            # A selection past the last logical line clamps instead of raising.
+            assert block.get_selection(Selection(Offset(0, block.size.height), None)) is not None
 
     asyncio.run(run())
 
@@ -564,6 +605,117 @@ def test_ctrl_c_copies_the_selection_instead_of_quitting(tmp_path: Path) -> None
             assert app.clipboard == "hello"
             assert app.screen.get_selected_text() is None
             assert app.is_running
+
+    asyncio.run(run())
+
+
+def test_step_block_title_is_selectable(tmp_path: Path) -> None:
+    """StepBlock headers (and the text below them) can be drag-selected and copied."""
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            log = app.query_one(BlockLog)
+            log.append_step(ThinkingItem("pondered"))
+            log.append_chunk(OutputChunk("after step\n"))
+            await pilot.pause()
+            step = app.query_one(StepBlock)
+            title = step._title
+            block = app.query_one(TextBlock)
+            assert title.allow_select is True
+
+            x = title.region.x + 2
+            y = title.region.y
+            _send_mouse(app, MouseDown, x, y, button=1)
+            bx = block.region.x + 3
+            by = block.region.y + 1
+            _send_mouse(app, MouseMove, bx, by, delta_y=by - y, button=1)
+            await pilot.pause()
+            assert app.screen.get_selected_text() == "✻ 1 thinking\nafter step"
+            _send_mouse(app, MouseUp, bx, by, button=1)
+            await pilot.pause()
+
+            assert step.collapsed is True
+            await pilot.click(title, offset=(2, 0))
+            await pilot.pause()
+            assert step.collapsed is False
+
+    asyncio.run(run())
+
+
+def test_drag_selection_auto_scroll_down_keeps_range_valid(tmp_path: Path) -> None:
+    """Regression: dragging to the bottom edge auto-scrolls and copies lines in order."""
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(60, 15)) as pilot:
+            await pilot.pause()
+            log = app.query_one(BlockLog)
+            lines = [f"line {index} alpha beta gamma" for index in range(6)]
+            for line in lines:
+                log.append_chunk(OutputChunk(line + "\n"))
+            await pilot.pause()
+            await pilot.pause()
+            blocks = list(log.query(TextBlock))
+            log.scroll_to(y=0, animate=False)
+            await pilot.pause()
+            assert log.max_scroll_y > 0
+
+            x = blocks[0].region.x + 1
+            y = blocks[0].region.y
+            bottom_y = log.region.bottom - 1
+            _send_mouse(app, MouseDown, x, y, button=1)
+            _send_mouse(app, MouseMove, x, bottom_y, delta_y=bottom_y - y, button=1)
+            for _ in range(50):
+                await pilot.pause(0.02)
+                if log.scroll_y >= log.max_scroll_y:
+                    break
+            await pilot.pause(0.02)
+            _send_mouse(app, MouseUp, x, bottom_y, button=1)
+            await pilot.pause()
+
+            assert log.scroll_y == log.max_scroll_y
+            expected = "\n".join([lines[0][1:], *lines[1:]])
+            assert app.screen.get_selected_text() == expected
+
+    asyncio.run(run())
+
+
+def test_drag_selection_auto_scroll_up_keeps_anchor(tmp_path: Path) -> None:
+    """Regression: dragging to the top edge auto-scrolls without drifting the anchor."""
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(60, 15)) as pilot:
+            await pilot.pause()
+            log = app.query_one(BlockLog)
+            lines = [f"line {index} alpha beta gamma" for index in range(6)]
+            for line in lines:
+                log.append_chunk(OutputChunk(line + "\n"))
+            await pilot.pause()
+            await pilot.pause()
+            blocks = list(log.query(TextBlock))
+            assert log.scroll_y == log.max_scroll_y
+            assert log.scroll_y > 0
+
+            last = blocks[-1]
+            x = last.region.x + 1
+            y = last.region.y
+            top_y = log.region.y
+            _send_mouse(app, MouseDown, x, y, button=1)
+            _send_mouse(app, MouseMove, x, top_y, delta_y=top_y - y, button=1)
+            for _ in range(50):
+                await pilot.pause(0.02)
+                if log.scroll_y <= 0:
+                    break
+            await pilot.pause(0.02)
+            _send_mouse(app, MouseUp, x, top_y, button=1)
+            await pilot.pause()
+
+            assert log.scroll_y == 0
+            expected = "\n".join([lines[0][1:], *lines[1:-1], lines[-1][:1]])
+            assert app.screen.get_selected_text() == expected
 
     asyncio.run(run())
 

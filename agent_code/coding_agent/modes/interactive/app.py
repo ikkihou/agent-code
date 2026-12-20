@@ -13,6 +13,7 @@ from typing import Any
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.screen import Screen
 from textual.widgets import OptionList
 
 from ....llm import ABORT_POLL_S
@@ -41,6 +42,7 @@ from .input.paste import PasteCache
 from .input.prompt import PromptInput
 from .modals.approval import ApprovalController, format_prompt_answer
 from .modals.session_picker import open_resume_picker
+from .selection import SelectionScreen
 from .theme import AGENT_THEME
 from .transcript.block_log import BlockLog
 
@@ -123,6 +125,10 @@ class AgentApp(App[None]):
             yield OptionList(id="completion")
             yield PromptInput(id="prompt")
             yield StatusBar(self._agent_session.state, self._agent_session.cwd, id="status")
+
+    def get_default_screen(self) -> Screen[None]:
+        """Use a screen with scroll-aware drag selection for the log."""
+        return SelectionScreen(id="_default")
 
     def on_mount(self) -> None:
         """Initialize controllers, replay initial history after layout, and start the session loop."""
