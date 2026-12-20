@@ -279,6 +279,32 @@ def test_app_tab_accepts_slash_completion_and_closes_menu(tmp_path: Path) -> Non
     asyncio.run(run())
 
 
+def test_app_tab_does_not_move_focus_from_prompt(tmp_path: Path) -> None:
+    """Regression: pressing Tab in the prompt should not move focus to another widget."""
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.query_one(PromptInput)
+            assert prompt.has_focus
+
+            # With no completion menu open, Tab must stay in the prompt input.
+            await pilot.press(*"hello")
+            await pilot.press("tab")
+            await pilot.pause()
+            assert prompt.has_focus
+            assert app.focused is prompt
+
+            # Focus should still be in the prompt after typing more text.
+            await pilot.press(*" world")
+            await pilot.pause()
+            assert prompt.text == "hello world"
+            assert prompt.has_focus
+
+    asyncio.run(run())
+
+
 def test_app_shift_tab_cycles_permission_mode(tmp_path: Path) -> None:
     """Regression: Screen's shift+tab -> focus_previous shadowed the app binding.
 

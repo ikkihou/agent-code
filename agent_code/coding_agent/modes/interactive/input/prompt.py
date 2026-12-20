@@ -160,6 +160,14 @@ class PromptInput(TextArea):
             event.stop()
             event.prevent_default()
             return
+        if key == "tab":
+            # Swallow Tab so Textual's Screen-level `tab -> focus_next` binding
+            # doesn't move focus out of the prompt. When the completion menu is
+            # open, the completion handler above consumes Tab to accept the
+            # suggestion before reaching this branch.
+            event.stop()
+            event.prevent_default()
+            return
         if key in ("alt+enter", "shift+enter"):
             event.stop()
             event.prevent_default()
