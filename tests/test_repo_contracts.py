@@ -7,6 +7,7 @@ be checked here, it should not be repeated in agent instructions.
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 import re
 import tomllib
@@ -14,21 +15,40 @@ from pathlib import Path
 
 import pytest
 
-from agent_code import permissions
-from agent_code.fs_safety import DEFAULT_MAX_CHARS, DEFAULT_SKIP_DIRS, MAX_READ_BYTES
-from agent_code.memory import (
+from agent_code.coding_agent import (
     INDEX_MAX_BYTES,
     INDEX_MAX_LINES,
     MEMORY_TYPES,
+    PERMISSION_MODES,
+    default_tools,
     load_agent_md,
 )
-from agent_code.runtime import PERMISSION_MODES
-from agent_code.shell_runner import _BASH_OUTPUT_MAX_CHARS, MINIMAL_ENV
-from agent_code.tools import default_tools
+from agent_code.coding_agent.core import permissions
+from agent_code.coding_agent.core.filesystem import (
+    DEFAULT_MAX_CHARS,
+    DEFAULT_SKIP_DIRS,
+    MAX_READ_BYTES,
+)
+from agent_code.coding_agent.core.shell import _BASH_OUTPUT_MAX_CHARS, MINIMAL_ENV
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = REPO_ROOT / "agent_code"
 TEST_ROOT = REPO_ROOT / "tests"
+EXPECTED_PACKAGES = {
+    "agent",
+    "coding_agent",
+    "llm",
+    "presentation",
+}
+# Public import roots. Internal modules inside a package import each other
+# relatively; code in other packages may only use these curated interfaces.
+PUBLIC_INTERFACES = {
+    "agent_code.agent",
+    "agent_code.coding_agent",
+    "agent_code.coding_agent.modes",
+    "agent_code.llm",
+    "agent_code.presentation",
+}
 
 _TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore")
 _HAN_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -171,39 +191,253 @@ def test_permission_decision_matrix() -> None:
 # ---- Layering ---------------------------------------------------------------
 
 
+def test_root_package_is_organized_into_facade_packages() -> None:
+    """Root holds only the CLI entrypoints; domain code lives behind layered packages."""
+    entries = {
+        path.name
+        for path in PACKAGE_ROOT.iterdir()
+        if path.name != "__pycache__" and not path.name.startswith(".")
+    }
+    assert entries == EXPECTED_PACKAGES | {"__init__.py", "__main__.py", "cli.py"}
+
+    for name in sorted(EXPECTED_PACKAGES):
+        init = PACKAGE_ROOT / name / "__init__.py"
+        assert init.exists(), f"missing facade: {name}"
+        tree = ast.parse(init.read_text(encoding="utf-8"))
+        all_node = next(
+            (
+                node
+                for node in tree.body
+                if isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "__all__"
+                    for target in node.targets
+                )
+            ),
+            None,
+        )
+        assert all_node is not None and isinstance(all_node.value, ast.List), name
+        exported = [
+            element.value
+            for element in all_node.value.elts
+            if isinstance(element, ast.Constant) and isinstance(element.value, str)
+        ]
+        assert exported == sorted(set(exported)), f"{name} __all__ must be unique and sorted"
+        assert all(not symbol.startswith("_") for symbol in exported), (
+            f"{name} __all__ must expose public names only"
+        )
+
+        module = importlib.import_module(f"agent_code.{name}")
+        missing = [symbol for symbol in exported if not hasattr(module, symbol)]
+        assert missing == [], f"{name} facade exports missing symbols: {missing}"
+
+
+def test_public_interface_modules_have_curated_exports() -> None:
+    for module_name in sorted(PUBLIC_INTERFACES):
+        module = importlib.import_module(module_name)
+        exported = getattr(module, "__all__", None)
+        assert exported, f"{module_name} must declare __all__"
+        assert exported == sorted(set(exported)), module_name
+        missing = [symbol for symbol in exported if not hasattr(module, symbol)]
+        assert missing == [], f"{module_name} exports missing symbols: {missing}"
+
+
+def test_cross_package_imports_use_public_interfaces_only() -> None:
+    """Packages import each other only through public roots; internals stay private."""
+    for path in _python_files(PACKAGE_ROOT):
+        rel = path.relative_to(PACKAGE_ROOT).parts
+        if len(rel) == 1:
+            continue  # root CLI entrypoints are the composition roots
+        current_package = rel[0]
+        for imported in _resolved_imports(path):
+            if not imported.startswith("agent_code."):
+                continue
+            parts = imported.split(".")
+            if parts[1] == current_package:
+                continue  # intra-package imports may use internal modules directly
+            if imported in PUBLIC_INTERFACES:
+                continue
+            raise AssertionError(
+                f"{path.relative_to(REPO_ROOT)} imports private module {imported}; "
+                f"import from a public interface ({', '.join(sorted(PUBLIC_INTERFACES))}) instead"
+            )
+
+    for path in _python_files(PACKAGE_ROOT):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        package = _package_name(path).split(".")
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            module = node.module or ""
+            if node.level:
+                keep = len(package) - (node.level - 1)
+                base = package[:keep]
+                module = ".".join([*base, module]) if module else ".".join(base)
+            if module not in PUBLIC_INTERFACES:
+                continue
+            facade = importlib.import_module(module)
+            allowed = set(getattr(facade, "__all__", ()))
+            for alias in node.names:
+                assert alias.name in allowed, (
+                    f"{path.relative_to(REPO_ROOT)} imports {alias.name!r} from {module}, "
+                    "which is not exported by its public interface"
+                )
+
+
+def test_layer_dependency_direction() -> None:
+    """llm -> agent -> presentation -> coding_agent is one-way; leaves stay independent."""
+    allowed_layers: dict[str, tuple[str, ...]] = {
+        "llm": (),
+        "agent": ("agent_code.llm",),
+        "presentation": (),
+        "coding_agent": (
+            "agent_code.agent",
+            "agent_code.llm",
+            "agent_code.presentation",
+        ),
+    }
+    for package, allowed in allowed_layers.items():
+        for path in _python_files(PACKAGE_ROOT / package):
+            module = _module_name(path)
+            for imported in _resolved_imports(path):
+                if imported == "agent_code" or not imported.startswith("agent_code."):
+                    continue
+                if imported == module or imported.startswith(module + "."):
+                    continue
+                if imported.startswith(f"agent_code.{package}"):
+                    continue  # intra-package imports are fine
+                assert any(
+                    imported == prefix or imported.startswith(prefix + ".")
+                    for prefix in allowed
+                ), f"{module} must not import {imported}"
+
+
 def test_theme_stays_a_leaf_module() -> None:
-    imports = _resolved_imports(PACKAGE_ROOT / "theme.py")
+    imports = _resolved_imports(PACKAGE_ROOT / "presentation" / "theme.py")
     forbidden = {name for name in imports if name == "textual" or name.startswith("textual.")}
     assert forbidden == set()
-    assert not any(name.startswith("agent_code.ui") for name in imports)
+    assert not any(name.startswith("agent_code") for name in imports)
+
+
+def test_presentation_layer_stays_frontend_neutral() -> None:
+    """The shared rendering toolkit must not import Textual or coding-agent code."""
+    for path in _python_files(PACKAGE_ROOT / "presentation"):
+        imports = _resolved_imports(path)
+        assert not any(
+            name == "textual" or name.startswith("textual.") for name in imports
+        ), path
+        for name in imports:
+            if not name.startswith("agent_code."):
+                continue
+            assert name == "agent_code" or name.startswith("agent_code.presentation"), (
+                f"{path.relative_to(REPO_ROOT)} imports {name}"
+            )
 
 
 def test_console_path_never_imports_the_ui() -> None:
-    for name in ("output.py", "slash.py"):
+    for name in (
+        "presentation/output.py",
+        "coding_agent/core/slash.py",
+        "coding_agent/modes/print_mode.py",
+    ):
         imports = _resolved_imports(PACKAGE_ROOT / name)
-        assert not any(module.startswith("agent_code.ui") for module in imports), name
+        assert not any(module.startswith("textual") for module in imports), name
+        assert not any(
+            module.startswith("agent_code.coding_agent.modes.interactive")
+            for module in imports
+        ), name
+
+
+def test_coding_agent_core_is_textual_free() -> None:
+    """Headless product code never imports the interactive toolkit or mode package."""
+    for path in _python_files(PACKAGE_ROOT / "coding_agent" / "core"):
+        imports = _resolved_imports(path)
+        assert not any(
+            name == "textual" or name.startswith("textual.") for name in imports
+        ), path.relative_to(REPO_ROOT)
+        assert not any(
+            name.startswith("agent_code.coding_agent.modes") for name in imports
+        ), path.relative_to(REPO_ROOT)
 
 
 def test_ui_theme_is_only_imported_from_ui() -> None:
     offenders: list[str] = []
     for path in _python_files(PACKAGE_ROOT):
-        if "ui" in path.relative_to(PACKAGE_ROOT).parts:
+        rel = path.relative_to(PACKAGE_ROOT).parts
+        if "modes" in rel and "interactive" in rel:
             continue
         imports = _resolved_imports(path)
-        if any(module == "agent_code.ui.theme" for module in imports):
+        if any(
+            module == "agent_code.coding_agent.modes.interactive.theme" for module in imports
+        ):
             offenders.append(str(path.relative_to(REPO_ROOT)))
     assert offenders == []
+
+
+def test_coding_agent_product_layout() -> None:
+    core = PACKAGE_ROOT / "coding_agent" / "core"
+    entries = {
+        path.name
+        for path in core.iterdir()
+        if path.name != "__pycache__" and not path.name.startswith(".")
+    }
+    assert {
+        "__init__.py",
+        "agent.py",
+        "agent_session.py",
+        "approval.py",
+        "command_safety.py",
+        "file_history.py",
+        "filesystem.py",
+        "hooks.py",
+        "memory.py",
+        "permissions.py",
+        "scheduler.py",
+        "session_manager.py",
+        "shell.py",
+        "slash.py",
+        "state.py",
+        "system_prompt.py",
+        "compaction",
+        "tools",
+    } <= entries
+
+    tool_names = {
+        path.stem
+        for path in (core / "tools").glob("*.py")
+        if path.name not in {"__init__.py", "context.py", "execution.py", "registry.py"}
+    }
+    assert {
+        "cron",
+        "edit",
+        "memory",
+        "plan",
+        "question",
+        "read",
+        "search",
+        "shell",
+        "todo",
+        "web",
+    } <= tool_names
+
+    modes = PACKAGE_ROOT / "coding_agent" / "modes"
+    assert {
+        path.name
+        for path in modes.iterdir()
+        if path.name != "__pycache__" and not path.name.startswith(".")
+    } == {"__init__.py", "print_mode.py", "interactive"}
 
 
 def test_ui_is_split_into_subpackages() -> None:
     entries = {
         path.name
-        for path in (PACKAGE_ROOT / "ui").iterdir()
+        for path in (PACKAGE_ROOT / "coding_agent" / "modes" / "interactive").iterdir()
         if path.name != "__pycache__" and not path.name.startswith(".")
     }
     assert entries == {
         "__init__.py",
         "app.py",
+        "mode.py",
         "theme.py",
         "chrome",
         "input",
@@ -214,40 +448,48 @@ def test_ui_is_split_into_subpackages() -> None:
 
 
 def test_three_layer_ui_session_loop_decoupling() -> None:
-    """Enforce one-way layering across UI (AgentApp) -> AgentSession -> Agent -> AgentLoop."""
+    """Enforce one-way layering: interactive mode -> AgentSession -> Agent -> agent engine."""
     import inspect
 
-    from agent_code.agent import Agent
-    from agent_code.ui.app import AgentApp
+    from agent_code.coding_agent import Agent
+    from agent_code.coding_agent.modes.interactive.app import AgentApp
 
     # 1. AgentApp accepts AgentSession (+ optional initial_output banner) and delegates slash/turn logic.
     sig = inspect.signature(AgentApp.__init__)
     params = [name for name in sig.parameters if name != "self"]
     assert params == ["agent_session", "initial_output"]
 
-    app_imports = _resolved_imports(PACKAGE_ROOT / "ui" / "app.py")
-    assert "agent_code.agent_session" in app_imports
-    assert "agent_code.slash" not in app_imports
+    app_imports = _resolved_imports(
+        PACKAGE_ROOT / "coding_agent" / "modes" / "interactive" / "app.py"
+    )
+    assert "agent_code.coding_agent.core.agent_session" in app_imports
+    assert "agent_code.coding_agent.core.agent" not in app_imports
     assert "agent_code.agent" not in app_imports
-    assert "agent_code.context" not in app_imports
 
-    # 2. AgentSession and Session are completely headless: zero Textual or agent_code.ui imports.
-    for filename in ("agent_session.py", "session.py"):
+    # 2. AgentSession and Session persistence are headless: zero Textual / UI mode imports.
+    for filename in (
+        "coding_agent/core/agent_session.py",
+        "coding_agent/core/session_manager.py",
+    ):
         imports = _resolved_imports(PACKAGE_ROOT / filename)
         assert not any(
             name == "textual" or name.startswith("textual.") for name in imports
         ), filename
         assert not any(
-            name == "agent_code.ui" or name.startswith("agent_code.ui.") for name in imports
+            name == "agent_code.coding_agent.modes"
+            or name.startswith("agent_code.coding_agent.modes.") for name in imports
         ), filename
 
-    # 3. Agent state machine (agent.py) wraps stateless core.loop and never imports AgentSession or UI.
+    # 3. Product Agent composes the generic engine and never imports the session/UI layers.
     assert inspect.isclass(Agent)
     assert callable(getattr(Agent, "run", None))
-    agent_imports = _resolved_imports(PACKAGE_ROOT / "agent.py")
-    assert "agent_code.core.loop" in agent_imports
-    assert "agent_code.agent_session" not in agent_imports
-    assert not any(name.startswith("agent_code.ui") for name in agent_imports)
+    agent_imports = _resolved_imports(PACKAGE_ROOT / "coding_agent" / "core" / "agent.py")
+    assert "agent_code.agent" in agent_imports
+    assert "agent_code.coding_agent.core.agent_session" not in agent_imports
+    assert not any(
+        name == "agent_code.coding_agent.modes"
+        or name.startswith("agent_code.coding_agent.modes.") for name in agent_imports
+    )
 
 
 # ---- Async runtime ----------------------------------------------------------
@@ -298,12 +540,12 @@ def test_thread_locks_live_only_in_pure_sync_modules() -> None:
     is the set of modules that own data structures exercised by concurrent callers.
     """
     allowed = {
-        "agent_code/fs_safety.py",
-        "agent_code/session.py",
-        "agent_code/file_history.py",
-        "agent_code/memory.py",
-        "agent_code/output.py",
-        "agent_code/context.py",
+        "agent_code/coding_agent/core/filesystem.py",
+        "agent_code/coding_agent/core/session_manager.py",
+        "agent_code/coding_agent/core/file_history.py",
+        "agent_code/coding_agent/core/memory.py",
+        "agent_code/presentation/output.py",
+        "agent_code/coding_agent/core/compaction/budget.py",
     }
     offenders: list[str] = []
     for path in _python_files(PACKAGE_ROOT):
@@ -351,7 +593,9 @@ def test_model_provider_stream_is_async() -> None:
                 implementations += 1
     assert implementations >= 2  # AnthropicProvider and MockProvider
 
-    agent = ast.parse((PACKAGE_ROOT / "agent.py").read_text(encoding="utf-8"))
+    agent = ast.parse(
+        (PACKAGE_ROOT / "coding_agent" / "core" / "agent.py").read_text(encoding="utf-8")
+    )
     async_for_targets = [n.iter for n in ast.walk(agent) if isinstance(n, ast.AsyncFor)]
     assert any(
         isinstance(target, ast.Call)
@@ -429,10 +673,10 @@ def test_canonical_blocks_use_shared_constructors() -> None:
     fork the canonical format; the constructors in ``llm/types.py`` are the single source.
     """
     for name in (
-        "agent_code/agent.py",
-        "agent_code/tool_execution.py",
-        "agent_code/core/loop.py",
-        "agent_code/core/tools.py",
+        "agent_code/coding_agent/core/agent.py",
+        "agent_code/coding_agent/core/tools/execution.py",
+        "agent_code/agent/loop.py",
+        "agent_code/agent/tools.py",
     ):
         source = (PACKAGE_ROOT.parent / name).read_text(encoding="utf-8")
         assert '{"type": "tool_result"' not in source, name
@@ -440,55 +684,48 @@ def test_canonical_blocks_use_shared_constructors() -> None:
         assert '{"role": "tool_result"' not in source, name
 
 
-def test_core_package_structure_and_layering() -> None:
-    """``agent_code.core`` contains loop/events/tools/queues and never imports product modules."""
+def test_agent_engine_package_structure_and_layering() -> None:
+    """``agent`` holds the generic loop/events/tools/queues and imports only ``llm``."""
     entries = {
         path.name
-        for path in (PACKAGE_ROOT / "core").iterdir()
+        for path in (PACKAGE_ROOT / "agent").iterdir()
         if path.name != "__pycache__" and not path.name.startswith(".")
     }
-    assert {"__init__.py", "loop.py", "events.py", "tools.py", "queues.py"} <= entries
-
-    forbidden_prefixes = (
-        "agent_code.agent",
-        "agent_code.agent_session",
-        "agent_code.wire",
-        "agent_code.session",
-        "agent_code.compaction",
-        "agent_code.memory",
-        "agent_code.permissions",
-        "agent_code.approval",
-        "agent_code.hooks",
-        "agent_code.tool_execution",
-        "agent_code.ui",
-        "agent_code.cli",
-        "agent_code.slash",
-        "agent_code.output",
-    )
-    for path in _python_files(PACKAGE_ROOT / "core"):
+    assert entries == {
+        "__init__.py",
+        "events.py",
+        "loop.py",
+        "queues.py",
+        "tools.py",
+    }
+    for path in _python_files(PACKAGE_ROOT / "agent"):
         module = _module_name(path)
         for imported in _resolved_imports(path):
-            assert not any(
-                imported == prefix or imported.startswith(prefix + ".")
-                for prefix in forbidden_prefixes
-            ), f"{module} must not import product module {imported}"
+            if imported == "agent_code" or not imported.startswith("agent_code."):
+                continue
+            if imported.startswith("agent_code.agent"):
+                continue
+            assert imported == "agent_code.llm" or imported.startswith("agent_code.llm."), (
+                f"{module} must not import product module {imported}"
+            )
 
 
 def test_wire_channel_stays_frontend_neutral() -> None:
-    """``wire.py`` is shared event vocabulary and never imports UI or orchestrator layers."""
-    imports = _resolved_imports(PACKAGE_ROOT / "wire.py")
-    forbidden = (
-        "textual",
-        "agent_code.ui",
-        "agent_code.agent",
-        "agent_code.core",
-        "agent_code.session",
-        "agent_code.cli",
-    )
+    """``wire.py`` is shared event vocabulary and stays inside the presentation package."""
+    imports = _resolved_imports(PACKAGE_ROOT / "presentation" / "wire.py")
     offenders = [
         name
         for name in imports
-        if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden)
+        if name == "textual"
+        or name.startswith("textual.")
+        or (
+            name.startswith("agent_code")
+            and not (
+                name == "agent_code"
+                or name == "agent_code.presentation"
+                or name.startswith("agent_code.presentation.")
+            )
+        )
     ]
     assert offenders == []
 
@@ -498,14 +735,15 @@ def test_event_unions_have_explicit_handlers() -> None:
     import inspect
     from typing import get_args
 
-    from agent_code.agent import Agent
-    from agent_code.agent_session import SessionEvent
-    from agent_code.core.events import AgentEvent
-    from agent_code.ui.app import AgentApp
-    from agent_code.ui.transcript.events import event_to_chunks
-    from agent_code.ui.transcript.live import preview_lines
-    from agent_code.ui.transcript.sink import TranscriptSink
-    from agent_code.wire import WireEvent
+    from agent_code.agent import AgentEvent
+    from agent_code.coding_agent import Agent, SessionEvent
+    from agent_code.coding_agent.modes.interactive.app import AgentApp
+    from agent_code.presentation import (
+        TranscriptSink,
+        WireEvent,
+        event_to_chunks,
+        preview_lines,
+    )
 
     agent_handlers = inspect.getsource(Agent._on_event)
     ignored_core_events = {"AgentStart", "AgentEnd", "StepStart", "StepEnd", "MessageStart"}
@@ -528,31 +766,23 @@ def test_event_unions_have_explicit_handlers() -> None:
 
 def test_tool_pipeline_uses_metadata_instead_of_tool_name_branches() -> None:
     """Tool execution pipeline dispatches via tool policy metadata, not ``if call.name == ...``."""
-    source = (PACKAGE_ROOT / "tool_execution.py").read_text(encoding="utf-8")
+    source = (
+        PACKAGE_ROOT / "coding_agent" / "core" / "tools" / "execution.py"
+    ).read_text(encoding="utf-8")
     assert "call.name ==" not in source
     assert "call.name in" not in source
 
 
 def test_llm_package_layering() -> None:
-    """The llm package stays a leaf: it never imports agent loop, UI, or tools layers.
-
-    Inside the package only intra-llm imports and ``agent_code.context`` are allowed;
-    the agent loop depends on llm, never the reverse.
-    """
+    """The llm package is a pure leaf: it never imports any other agent_code package."""
     for path in _python_files(PACKAGE_ROOT / "llm"):
         module = _module_name(path)
         for imported in _resolved_imports(path):
-            if not imported.startswith("agent_code"):
+            if imported == "agent_code" or not imported.startswith("agent_code."):
                 continue
-            allowed = {
-                "agent_code",
-                "agent_code.context",
-            }
             if imported == module or imported.startswith(module + "."):
-                continue  # intra-module import (adapter files live in subpackages)
-            if imported.startswith("agent_code.llm"):
-                continue  # intra-package imports are fine
-            assert imported in allowed, f"{module} imports {imported}"
+                continue
+            assert imported.startswith("agent_code.llm"), f"{module} imports {imported}"
 
 
 # ---- LLM configuration contract ----------------------------------------------

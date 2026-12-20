@@ -5,23 +5,34 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from agent_code.agent import run_agent
-from agent_code.context import ContextBudget, TokenUsage, estimate_messages_tokens
-from agent_code.llm import MockProvider, ModelResponse, ModelStreamEvent, ToolCall
+from agent_code.coding_agent import (
+    ContextBudget,
+    RuntimeState,
+    Session,
+    Tool,
+    ToolRegistry,
+    default_tools,
+    run_agent,
+)
+from agent_code.llm import (
+    MockProvider,
+    ModelResponse,
+    ModelStreamEvent,
+    TokenUsage,
+    ToolCall,
+    estimate_messages_tokens,
+)
 from agent_code.llm.transform import orphan_tool_use_ids
 from agent_code.llm.types import make_text_block
-from agent_code.output import OutputChunk
-from agent_code.runtime import RuntimeState
-from agent_code.session import Session
-from agent_code.tools import Tool, ToolRegistry, default_tools
-from agent_code.ui.transcript.events import event_to_chunks
-from agent_code.wire import (
+from agent_code.presentation import (
     ContextCompacted,
     Line,
+    OutputChunk,
     PromptEcho,
     ToolCallCompleted,
     ToolCallProgress,
     Wire,
+    event_to_chunks,
 )
 
 
@@ -833,11 +844,11 @@ async def test_run_agent_refuses_tool_calls_from_a_truncated_response(tmp_path: 
     assert [e.outcome for e in completed] == ["skipped", "skipped"]
 
 
-# ---- agent_code.core: loop, events, hooks, and queues ------------------------
+# ---- agent engine (agent_code.agent): loop, events, hooks, and queues --------
 
 
 def test_pending_message_queue_and_agent_queues_modes() -> None:
-    from agent_code.core.queues import AgentQueues, PendingMessageQueue
+    from agent_code.agent import AgentQueues, PendingMessageQueue
     from agent_code.llm.types import user_message
 
     q_one = PendingMessageQueue[dict[str, Any]](mode="one-at-a-time")
@@ -867,15 +878,15 @@ def test_pending_message_queue_and_agent_queues_modes() -> None:
 
 
 async def test_core_loop_emits_lifecycle_events_and_applies_hooks() -> None:
-    from agent_code.core import (
+    from agent_code.agent import (
         AgentContext,
         AgentEvent,
         AgentLoopConfig,
+        AgentQueues,
         AgentRequestUpdate,
         AgentTurnDecision,
         run_agent_loop,
     )
-    from agent_code.core.queues import AgentQueues
     from agent_code.llm import ToolResult
     from agent_code.llm.types import custom_message, user_message
 
@@ -905,7 +916,7 @@ async def test_core_loop_emits_lifecycle_events_and_applies_hooks() -> None:
 
     async def _stream_fn(
         messages: list[dict[str, Any]],
-        _tools: list[Tool],
+        _tools: list[Any],
         _sys: str | None,
         _sig: Any,
     ):
@@ -991,7 +1002,7 @@ async def test_core_loop_emits_lifecycle_events_and_applies_hooks() -> None:
 
     async def _end_stream_fn(
         _messages: list[dict[str, Any]],
-        _tools: list[Tool],
+        _tools: list[Any],
         _sys: str | None,
         _sig: Any,
     ):
@@ -1016,7 +1027,7 @@ async def test_agent_state_machine_retains_history_and_resets_turn_registers(
     tmp_path: Path,
 ) -> None:
     """The Agent state machine retains messages across turns and resets per-run registers."""
-    from agent_code.agent import Agent
+    from agent_code.coding_agent import Agent
 
     seen_requests: list[list[dict[str, Any]]] = []
 

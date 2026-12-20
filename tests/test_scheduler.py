@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from agent_code.scheduler import CronScheduler
+from agent_code.coding_agent import CronScheduler
 
 
 def test_poll_due_returns_fireable_job_once(tmp_path: Path) -> None:

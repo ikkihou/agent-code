@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_code.command_safety import is_read_only_command
-from agent_code.permissions import PermissionRequest, decide_permission
+from agent_code.coding_agent.core.command_safety import is_read_only_command
+from agent_code.coding_agent.core.permissions import PermissionRequest, decide_permission
 
 
 @pytest.mark.parametrize(

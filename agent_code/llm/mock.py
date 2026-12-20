@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
-from ..context import TokenUsage, estimate_messages_tokens
 from .base import (
     CancellationSignal,
     ModelRequestAborted,
@@ -13,6 +12,7 @@ from .base import (
     ModelStreamEvent,
 )
 from .transform import ProtocolConstraints
+from .usage import TokenUsage, estimate_messages_tokens
 
 
 class MockProvider:

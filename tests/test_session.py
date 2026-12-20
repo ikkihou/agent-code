@@ -3,8 +3,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from agent_code.output import OutputChunk, Span, ThinkingItem, ToolCallItem
-from agent_code.session import Session
+from agent_code.coding_agent import Session
+from agent_code.presentation import OutputChunk, Span, ThinkingItem, ToolCallItem
 
 
 def test_transcript_roundtrip(tmp_path: Path) -> None:
@@ -56,7 +56,7 @@ def test_resumed_session_reads_existing_transcript(tmp_path: Path) -> None:
 
 def test_load_latest_ignores_newer_transcript_sidecar(tmp_path: Path) -> None:
     """A transcript sidecar is not a session, even when its mtime is newer."""
-    from agent_code.session import _session_summaries
+    from agent_code.coding_agent.core.session_manager import _session_summaries
 
     session = Session.create(tmp_path)
     messages = [
@@ -173,7 +173,7 @@ def test_legacy_flat_transcript_record_reads_as_text(tmp_path: Path) -> None:
 def test_list_sessions_extracts_preview_and_resolves_by_prefix_or_latest(
     tmp_path: Path,
 ) -> None:
-    from agent_code.session import format_session_label, list_sessions
+    from agent_code.coding_agent import format_session_label, list_sessions
 
     first = Session.create(tmp_path)
     first.append_messages(

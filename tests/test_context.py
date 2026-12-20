@@ -7,19 +7,23 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_code.context import (
+from agent_code.coding_agent import (
     DEFAULT_COMPACT_THRESHOLD,
     ContextBudget,
+    RuntimeState,
+    SlashContext,
+    dispatch_slash,
+    ratio_bar,
+    resolve_window,
+)
+from agent_code.llm import (
+    MockProvider,
     TokenUsage,
     estimate_message_tokens,
     estimate_messages_tokens,
     estimate_tokens,
-    ratio_bar,
-    resolve_window,
 )
-from agent_code.llm import MockProvider, _to_model_response
-from agent_code.runtime import RuntimeState
-from agent_code.slash import SlashContext, dispatch_slash
+from agent_code.llm.protocols.anthropic_messages import _to_model_response
 
 # ---- estimation ------------------------------------------------------------
 

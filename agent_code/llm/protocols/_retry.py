@@ -16,7 +16,7 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
-from ..base import _ABORT_POLL_S, CancellationSignal, ModelRequestAborted
+from ..base import ABORT_POLL_S, CancellationSignal, ModelRequestAborted
 
 MAX_RETRIES = 2
 BASE_DELAY_S = 1.0
@@ -59,7 +59,7 @@ async def sleep_with_signal(delay: float, signal: CancellationSignal | None) -> 
     while remaining > 0:
         if signal is not None and signal.is_set():
             raise ModelRequestAborted()
-        step = min(remaining, _ABORT_POLL_S)
+        step = min(remaining, ABORT_POLL_S)
         await asyncio.sleep(step)
         remaining -= step
     if signal is not None and signal.is_set():

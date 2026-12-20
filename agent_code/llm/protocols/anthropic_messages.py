@@ -18,9 +18,8 @@ from typing import Any
 import httpx
 from anthropic import AsyncAnthropic
 
-from ...context import TokenUsage
 from ..base import (
-    _ABORT_POLL_S,
+    ABORT_POLL_S,
     CancellationSignal,
     ModelRequestAborted,
     ModelResponse,
@@ -28,6 +27,7 @@ from ..base import (
 )
 from ..transform import ProtocolConstraints
 from ..types import ToolCall, make_tool_result_block, text_from_message, tool_result_text
+from ..usage import TokenUsage
 from ..validation import coerce_tool_arguments, parse_tool_arguments
 from ._usage import safe_int
 
@@ -289,7 +289,7 @@ class AnthropicProvider:
                         if signal is not None and signal.is_set():
                             pending.cancel()
                             raise ModelRequestAborted()
-                        done, _ = await asyncio.wait({pending}, timeout=_ABORT_POLL_S)
+                        done, _ = await asyncio.wait({pending}, timeout=ABORT_POLL_S)
                         if not done:
                             continue
                         try:

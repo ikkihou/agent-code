@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_code.ui.input.completer import FileMentionCompleter
-from agent_code.ui.input.paste import PasteCache, is_oversized_paste
+from agent_code.coding_agent.modes.interactive.input.completer import FileMentionCompleter
+from agent_code.coding_agent.modes.interactive.input.paste import PasteCache, is_oversized_paste
 
 
 def _make_tree(tmp_path: Path) -> Path:

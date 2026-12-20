@@ -1,0 +1,172 @@
+"""Frontend-agnostic state machine converting wire event batches into ordered TranscriptItems."""
+
+from __future__ import annotations
+
+import time
+
+from ..output import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
+from ..wire import (
+    TextDelta,
+    ThinkingDelta,
+    ToolCallCompleted,
+    ToolCallStarted,
+    TurnEnded,
+    TurnStarted,
+    WireEvent,
+)
+from .events import event_to_chunks, tool_outcome
+from .live import LiveArea, preview_lines
+
+
+def step_summary_parts(thinking_count: int, tool_count: int) -> list[tuple[str, str]]:
+    """Return ``(kind, text)`` parts describing a step group's thinking and tool counts."""
+    parts: list[tuple[str, str]] = []
+    if thinking_count > 0:
+        parts.append(("thinking", f"{thinking_count} thinking"))
+    if tool_count > 0:
+        noun = "tool" if tool_count == 1 else "tools"
+        parts.append(("tools", f"{tool_count} {noun}"))
+    return parts
+
+
+def format_step_title(thinking_count: int, tool_count: int) -> str:
+    """Format the summary label for a collapsed StepBlock (e.g. ``✻ 1 thinking, 2 tools``)."""
+    parts = step_summary_parts(thinking_count, tool_count)
+    if not parts:
+        return "✻ 0 steps"
+    return "✻ " + ", ".join(text for _, text in parts)
+
+
+class TranscriptSink:
+    """Folds wire event batches into ordered render items while maintaining LiveArea state."""
+
+    def __init__(self) -> None:
+        self.live = LiveArea()
+        self.thinking: list[str] = []
+        self.thinking_started_at: float = 0.0
+        self.thinking_last_at: float = 0.0
+        self.active_tools: dict[str, tuple[str, str, str]] = {}
+
+    def handle_batch(self, batch: list[WireEvent]) -> list[TranscriptItem]:
+        """Process a batch of wire events and return items ready to commit to scrollback."""
+        commit: list[TranscriptItem] = []
+        for event in batch:
+            self._handle_event(event, commit)
+        return commit
+
+    def _handle_event(self, event: WireEvent, commit: list[TranscriptItem]) -> None:
+        """Advance state for a single wire event and append any finished items to ``commit``."""
+        if isinstance(event, ThinkingDelta):
+            if not self.thinking:
+                self._flush_prose(commit)
+            if event.at:
+                if not self.thinking_started_at:
+                    self.thinking_started_at = event.at
+                self.thinking_last_at = event.at
+            self.thinking.append(event.text)
+            return
+
+        if isinstance(event, TextDelta):
+            self._flush_thinking(commit)
+            for paragraph in self.live.feed_stream(event.text):
+                commit.append(OutputChunk(paragraph, format="markdown"))
+            return
+
+        if isinstance(event, ToolCallStarted):
+            self._flush_thinking(commit)
+            self._flush_prose(commit)
+            self.active_tools[event.call_id] = (
+                event.name,
+                event.args_preview,
+                event.args_full,
+            )
+            self._sync_active_tool()
+            return
+
+        if isinstance(event, ToolCallCompleted):
+            self._flush_thinking(commit)
+            self._flush_prose(commit)
+            name, args_preview, args_full = self.active_tools.pop(
+                event.call_id,
+                (event.name, "", ""),
+            )
+            self._sync_active_tool()
+            self.live.pending_preview = []
+            commit.append(
+                ToolCallItem(
+                    name=name,
+                    args_preview=args_preview,
+                    status=tool_outcome(event),
+                    args_full=args_full,
+                    result=event.result,
+                )
+            )
+            return
+
+        if isinstance(event, TurnStarted):
+            self._flush_thinking(commit)
+            self._flush_prose(commit, close_fence=True)
+            self.live.turn_active = True
+            self.live.turn_started_at = time.monotonic()
+            self.live.reset_stream()
+            self.live.active_tool = None
+            self.active_tools.clear()
+            return
+
+        if isinstance(event, TurnEnded):
+            self._flush_thinking(commit)
+            self._flush_prose(commit, trailing_blank=False, close_fence=True)
+            self.live.turn_active = False
+            self.live.active_tool = None
+            self.live.pending_preview = []
+            self.active_tools.clear()
+            return
+
+        self._flush_thinking(commit)
+        self._flush_prose(commit)
+        preview = preview_lines(event)
+        if preview is not None:
+            self.live.pending_preview = preview
+            return
+        commit.extend(event_to_chunks(event))
+
+    def _sync_active_tool(self) -> None:
+        """Update ``live.active_tool`` to summarize currently in-flight tool calls."""
+        if not self.active_tools:
+            self.live.active_tool = None
+            return
+        names = [entry[0] for entry in self.active_tools.values()]
+        if len(names) == 1:
+            self.live.active_tool = names[0]
+        else:
+            self.live.active_tool = f"{names[0]} (+{len(names) - 1} more)"
+
+    def _flush_thinking(self, commit: list[TranscriptItem]) -> None:
+        """Close the current thinking buffer and append a ThinkingItem to ``commit``."""
+        if not self.thinking:
+            return
+        text = "".join(self.thinking)
+        duration = (
+            max(0.0, self.thinking_last_at - self.thinking_started_at)
+            if self.thinking_started_at and self.thinking_last_at
+            else 0.0
+        )
+        self.thinking = []
+        self.thinking_started_at = 0.0
+        self.thinking_last_at = 0.0
+        if text.strip():
+            commit.append(ThinkingItem(text, duration=duration))
+
+    def _flush_prose(
+        self,
+        commit: list[TranscriptItem],
+        *,
+        trailing_blank: bool = True,
+        close_fence: bool = False,
+    ) -> None:
+        """Flush any open paragraph from LiveArea into ``commit``."""
+        tail = self.live.flush_paragraph(close_fence=close_fence)
+        if not tail.strip():
+            return
+        text = tail.rstrip("\n") + "\n\n" if trailing_blank else tail
+        commit.append(OutputChunk(text, format="markdown"))

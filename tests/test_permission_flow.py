@@ -10,9 +10,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from agent_code import tool_execution
+from agent_code.coding_agent import RuntimeState
+from agent_code.coding_agent.core.tools import execution as tool_execution
 from agent_code.llm import ToolCall
-from agent_code.runtime import RuntimeState
 
 
 async def _async_true(request: object) -> bool:
@@ -34,15 +34,15 @@ def _recording_asker_factory(requests: list[Any]) -> Any:
 
     return _ask
 
-from agent_code.tool_execution import (
+from agent_code.agent import partition_tool_calls
+from agent_code.coding_agent import Tool, ToolContext, ToolRegistry
+from agent_code.coding_agent.core.tools.execution import (
     approve_plan,
     execute_one_tool_call,
     execute_plan_boundary_calls,
     fail_truncated_tool_calls,
-    partition_tool_calls,
 )
-from agent_code.tools import Tool, ToolContext, ToolRegistry
-from agent_code.wire import (
+from agent_code.presentation import (
     CommandPreview,
     DiffPreview,
     ToolCallCompleted,
@@ -183,7 +183,7 @@ async def test_execute_one_tool_call_edit_passes_diff_in_confirm_detail(tmp_path
 
 
 def test_truncate_diff_caps_line_count() -> None:
-    from agent_code.tool_execution import _truncate_diff
+    from agent_code.coding_agent.core.tools.execution import _truncate_diff
 
     diff = "\n".join(f"line {i}" for i in range(50))
     out = _truncate_diff(diff, max_lines=30)

@@ -203,7 +203,7 @@ async def test_abort_returns_promptly_when_the_stream_read_stalls() -> None:
 async def test_bash_run_sync_aborts_promptly_when_signal_is_set(tmp_path: Any) -> None:
     import sys
 
-    from agent_code.shell_runner import run_sync
+    from agent_code.coding_agent.core.shell import run_sync
 
     signal = threading.Event()
     threading.Timer(0.1, signal.set).start()

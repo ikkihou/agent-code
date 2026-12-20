@@ -43,7 +43,7 @@ class ProtocolConstraints:
     supports_consecutive_user_messages: bool = True
 
 
-_ANTHROPIC_CONSTRAINTS = ProtocolConstraints(
+ANTHROPIC_CONSTRAINTS = ProtocolConstraints(
     provider="anthropic",
     replay_thinking="same_model",
 )

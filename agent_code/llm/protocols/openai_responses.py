@@ -18,7 +18,6 @@ from typing import Any
 
 import httpx
 
-from ...context import TokenUsage
 from ..base import (
     CancellationSignal,
     ModelRequestAborted,
@@ -27,6 +26,7 @@ from ..base import (
 )
 from ..transform import ProtocolConstraints
 from ..types import ToolCall, content_blocks, text_from_message, tool_result_text
+from ..usage import TokenUsage
 from ..validation import parse_tool_arguments
 from ._retry import send_with_retry
 from ._sse import iter_sse_events, openai_done

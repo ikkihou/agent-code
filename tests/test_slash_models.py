@@ -12,8 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_code.runtime import RuntimeState
-from agent_code.slash import SlashContext, dispatch_slash
+from agent_code.coding_agent import RuntimeState, SlashContext, dispatch_slash
 
 
 @pytest.fixture(autouse=True)

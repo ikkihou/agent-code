@@ -17,35 +17,33 @@ from textual.geometry import Offset
 from textual.selection import Selection
 from textual.widgets import OptionList
 
-from agent_code.agent_session import AgentSession
-from agent_code.output import OutputChunk, TranscriptItem, chunk_to_text
-from agent_code.runtime import RuntimeState
-from agent_code.slash import SlashContext, default_slash_registry
-from agent_code.ui.app import AgentApp
-from agent_code.ui.chrome.status import render_status
-from agent_code.ui.input.completer import CompletionSource
-from agent_code.ui.input.prompt import PromptInput
-from agent_code.ui.transcript.block_log import BLOCK_GUTTER, BlockLog
-from agent_code.ui.transcript.blocks import (
+from agent_code.coding_agent import AgentSession, RuntimeState, SlashContext, default_slash_registry
+from agent_code.coding_agent.modes.interactive.app import AgentApp
+from agent_code.coding_agent.modes.interactive.chrome.status import render_status
+from agent_code.coding_agent.modes.interactive.input.completer import CompletionSource
+from agent_code.coding_agent.modes.interactive.input.prompt import PromptInput
+from agent_code.coding_agent.modes.interactive.transcript.block_log import BLOCK_GUTTER, BlockLog
+from agent_code.coding_agent.modes.interactive.transcript.blocks import (
     StepBlock,
     TextBlock,
     ThinkingBlock,
     ToolCallBlock,
 )
-from agent_code.ui.transcript.events import render_user_prompt
-from agent_code.ui.transcript.sink import (
-    ThinkingItem,
-    ToolCallItem,
-    TranscriptSink,
-    format_step_title,
-)
-from agent_code.wire import (
+from agent_code.presentation import (
+    OutputChunk,
     TextDelta,
+    ThinkingItem,
     ToolCallCompleted,
+    ToolCallItem,
     ToolCallStarted,
+    TranscriptItem,
+    TranscriptSink,
     TurnEnded,
     TurnStarted,
     WireEvent,
+    chunk_to_text,
+    format_step_title,
+    render_user_prompt,
 )
 
 # ---- render ----------------------------------------------------------------
@@ -897,7 +895,13 @@ def test_stylesheet_contains_no_hex_literals() -> None:
     import re
 
     tcss_path = (
-        Path(__file__).resolve().parent.parent / "agent_code" / "ui" / "styles" / "default.tcss"
+        Path(__file__).resolve().parent.parent
+        / "agent_code"
+        / "coding_agent"
+        / "modes"
+        / "interactive"
+        / "styles"
+        / "default.tcss"
     )
     content = tcss_path.read_text(encoding="utf-8")
     assert re.search(r"#[0-9a-fA-F]{3,8}\b", content) is None
@@ -1119,8 +1123,8 @@ def test_pending_choice_prompt_supports_arrow_navigation_and_enter(tmp_path: Pat
 
 def test_render_live_colors_diff_preview_lines() -> None:
     """Diff lines in LiveArea.pending_preview get green/red/cyan styles instead of flat amber."""
-    from agent_code.ui.theme import PALETTE
-    from agent_code.ui.transcript.live import LiveArea, render_live
+    from agent_code.coding_agent.modes.interactive.theme import PALETTE
+    from agent_code.presentation import LiveArea, render_live
 
     live = LiveArea()
     live.pending_preview = [
@@ -1220,7 +1224,7 @@ def test_block_log_streams_open_paragraph_in_place_and_keeps_live_clean(
     tmp_path: Path,
 ) -> None:
     """TextDelta streams in-place into BlockLog while LivePanel only shows spinner/preview."""
-    from agent_code.ui.chrome.panels import LivePanel
+    from agent_code.coding_agent.modes.interactive.chrome.panels import LivePanel
 
     async def run() -> None:
         persisted: list[TranscriptItem] = []
@@ -1293,8 +1297,7 @@ def test_block_log_streams_open_paragraph_in_place_and_keeps_live_clean(
 def test_resume_command_direct_switches_and_hot_reloads_session(tmp_path: Path) -> None:
     """`/resume <id>` clears old blocks, replays target transcript without re-persisting,
     restores preferences and context budget, and routes new turns to the resumed session."""
-    from agent_code.context import ContextBudget
-    from agent_code.session import Session
+    from agent_code.coding_agent import ContextBudget, Session
 
     target = Session.create(tmp_path)
     target.save_preferences(permission_mode="plan", model="deepseek-reasoner")
@@ -1356,7 +1359,7 @@ def test_resume_command_opens_interactive_picker_and_switches_on_enter(
     """`/resume` without args opens the OptionList session selector and hot-reloads on Enter."""
     import os
 
-    from agent_code.session import Session
+    from agent_code.coding_agent import Session
 
     older = Session.create(tmp_path)
     older.append_messages([{"role": "user", "content": "older topic"}])
@@ -1400,7 +1403,7 @@ def test_resume_command_opens_interactive_picker_and_switches_on_enter(
 
 
 def test_resume_picker_escape_cancels_without_switching(tmp_path: Path) -> None:
-    from agent_code.session import Session
+    from agent_code.coding_agent import Session
 
     saved = Session.create(tmp_path)
     saved.append_messages([{"role": "user", "content": "saved session"}])
@@ -1425,7 +1428,7 @@ def test_resume_picker_escape_cancels_without_switching(tmp_path: Path) -> None:
 
 
 def test_completion_suggests_session_ids_for_resume_argument(tmp_path: Path) -> None:
-    from agent_code.session import Session
+    from agent_code.coding_agent import Session
 
     session = Session.create(tmp_path)
     session.append_messages([{"role": "user", "content": "refactor parser"}])
@@ -1528,8 +1531,8 @@ def test_external_abort_event_settles_ask_and_dismisses_modal(
 def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> None:
     """While a turn is running (_busy is set), /undo and /resume <id> are blocked
     so the UI thread cannot overwrite files or swap sessions mid-turn."""
-    from agent_code.file_history import backup
-    from agent_code.session import Session
+    from agent_code.coding_agent import Session
+    from agent_code.coding_agent.core.file_history import backup
 
     target_file = tmp_path / "code.py"
     target_file.write_text("original\n", encoding="utf-8")
@@ -1561,7 +1564,7 @@ def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> N
 def test_busy_submit_queues_in_live_panel_and_ctrl_j_promotes_to_steer(tmp_path: Path) -> None:
     """Submitting a prompt while busy displays it in LivePanel as queued (not yet in BlockLog),
     and pressing Ctrl+J promotes it to steering without inserting a newline in PromptInput."""
-    from agent_code.ui.chrome.panels import LivePanel
+    from agent_code.coding_agent.modes.interactive.chrome.panels import LivePanel
 
     async def run() -> None:
         app = _make_app(tmp_path)
@@ -1608,11 +1611,10 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
     the StepBlock, and clears LivePanel's steering indicator."""
     import threading
 
-    from agent_code.agent import run_agent
+    from agent_code.coding_agent import default_tools, run_agent
+    from agent_code.coding_agent.modes.interactive.chrome.panels import LivePanel
     from agent_code.llm import ModelResponse, ModelStreamEvent, ToolCall
-    from agent_code.tools import default_tools
-    from agent_code.ui.chrome.panels import LivePanel
-    from agent_code.wire import Wire
+    from agent_code.presentation import Wire
 
     step1_started = threading.Event()
     release_step1 = threading.Event()
@@ -1716,8 +1718,8 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
     """Expanded tool calls format bash commands with '$ ' and dict args as key: value lines."""
     import json
 
-    from agent_code.ui.theme import PALETTE
-    from agent_code.ui.transcript.blocks import _format_tool_detail
+    from agent_code.coding_agent.modes.interactive.theme import PALETTE
+    from agent_code.coding_agent.modes.interactive.transcript.blocks import _format_tool_detail
 
     bash_detail = _format_tool_detail(
         ToolCallItem(
@@ -1751,8 +1753,8 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
 
 def test_render_live_styles_spinner_segments_and_approval_headers() -> None:
     """Spinner lines separate activity, elapsed time, and interrupt hint styles."""
-    from agent_code.ui.theme import PALETTE
-    from agent_code.ui.transcript.live import LiveArea, render_live
+    from agent_code.coding_agent.modes.interactive.theme import PALETTE
+    from agent_code.presentation import LiveArea, render_live
 
     live = LiveArea()
     live.turn_active = True
@@ -1774,8 +1776,8 @@ def test_render_live_styles_spinner_segments_and_approval_headers() -> None:
 
 def test_markdown_fragments_use_palette_panel_background_for_code() -> None:
     """Inline and fenced code blocks use PALETTE.panel instead of harsh black or olive."""
-    from agent_code.output import markdown_fragments
-    from agent_code.ui.theme import PALETTE
+    from agent_code.coding_agent.modes.interactive.theme import PALETTE
+    from agent_code.presentation import markdown_fragments
 
     frags = markdown_fragments("Use `foo()` or:\n\n```python\nx = 1\n```\n")
     styles = [style for style, _ in frags if style]
@@ -1835,7 +1837,7 @@ def test_prompt_border_title_placeholder_and_collapsible_spans_track_state(
 
 def test_should_coalesce_stream_render_keeps_short_paragraphs_live() -> None:
     """Short paragraphs re-render on every delta; long ones only every growth step."""
-    from agent_code.ui.transcript.block_log import (
+    from agent_code.coding_agent.modes.interactive.transcript.block_log import (
         STREAM_COALESCE_GROWTH_CHARS,
         STREAM_COALESCE_MIN_CHARS,
         should_coalesce_stream_render,
@@ -1857,7 +1859,9 @@ def test_should_coalesce_stream_render_keeps_short_paragraphs_live() -> None:
 
 def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path: Path) -> None:
     """A long open paragraph skips intermediate re-renders, yet the committed block is complete."""
-    from agent_code.ui.transcript.block_log import STREAM_COALESCE_MIN_CHARS
+    from agent_code.coding_agent.modes.interactive.transcript.block_log import (
+        STREAM_COALESCE_MIN_CHARS,
+    )
 
     async def run() -> None:
         app = _make_app(tmp_path)
@@ -1898,15 +1902,15 @@ def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path:
 def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path: Path) -> None:
     """AgentSession operates completely without Textual or TranscriptSink: it emits one-way
     SessionEvents (WireBatch, SessionSwitched, SessionExitRequested) to subscribed listeners."""
-    from agent_code.agent_session import (
+    from agent_code.coding_agent import (
+        Session,
         SessionEvent,
         SessionExitRequested,
         SessionStateChanged,
         SessionSwitched,
         WireBatch,
     )
-    from agent_code.session import Session
-    from agent_code.wire import Line, Wire
+    from agent_code.presentation import Line, Wire
 
     saved = Session.create(tmp_path)
     saved.save_preferences(permission_mode="plan", model="custom-m")

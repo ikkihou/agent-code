@@ -6,10 +6,10 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from ..context import TokenUsage
 from .types import ToolCall
+from .usage import TokenUsage
 
-_ABORT_POLL_S = 0.05
+ABORT_POLL_S = 0.05
 
 
 @dataclass

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_code import approval
-from agent_code.runtime import RuntimeState
+from agent_code.coding_agent import RuntimeState
+from agent_code.coding_agent.core import approval
 
 
 async def test_confirm_command_uses_structured_request_for_interactive_asker() -> None:

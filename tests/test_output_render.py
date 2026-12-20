@@ -11,15 +11,18 @@ from pathlib import Path
 from pygments.styles.monokai import MonokaiStyle
 from rich.style import Style
 
-from agent_code import output as output_module
-from agent_code.output import (
-    _PYGMENTS_COLOR_MAP,
+from agent_code.presentation import (
+    PALETTE,
+    TOKENS,
     OutputChunk,
     Span,
-    _markdown_consoles,
     markdown_fragments,
+    style,
 )
-from agent_code.theme import PALETTE, TOKENS, style
+from agent_code.presentation import (
+    output as output_module,
+)
+from agent_code.presentation.output import _PYGMENTS_COLOR_MAP, _markdown_consoles
 
 _HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -54,12 +57,16 @@ def _palette_colors() -> set[str]:
 
 
 def test_output_layer_does_not_import_the_ui_toolkit() -> None:
-    """``agent_code.output`` and ``agent_code.theme`` stay usable without Textual."""
+    """``agent_code.presentation`` stays usable without Textual."""
     code = (
         "import sys\n"
-        "import agent_code.output\n"
-        "import agent_code.theme\n"
-        "loaded = sorted(m for m in sys.modules if m.split('.')[0] in {'textual', 'agent_code.ui'})\n"
+        "import agent_code.presentation\n"
+        "loaded = sorted(\n"
+        "    m for m in sys.modules\n"
+        "    if m.split('.')[0] == 'textual'\n"
+        "    or m == 'agent_code.coding_agent.modes'\n"
+        "    or m.startswith('agent_code.coding_agent.modes.')\n"
+        ")\n"
         "assert not loaded, loaded\n"
     )
     result = subprocess.run(
@@ -156,22 +163,33 @@ def test_unknown_theme_role_fails_fast() -> None:
 def test_python_renderers_have_no_hex_literals() -> None:
     """Styling lives in theme.py; renderer modules must not hardcode hex colors."""
     hex_re = re.compile(r"#[0-9a-fA-F]{6}")
-    root = Path(output_module.__file__).parent / "ui"
+    root = Path(output_module.__file__).parent.parent
     offenders: list[str] = []
-    for path in root.rglob("*.py"):
-        if path.name == "theme.py":
-            continue
-        if hex_re.search(path.read_text(encoding="utf-8")):
-            offenders.append(str(path.relative_to(root)))
+    for subtree in (
+        root / "presentation",
+        root / "coding_agent" / "modes" / "interactive",
+    ):
+        for path in subtree.rglob("*.py"):
+            if path.name == "theme.py":
+                continue
+            if path == root / "presentation" / "output.py":
+                continue  # owns the Pygments colour remap table
+            if hex_re.search(path.read_text(encoding="utf-8")):
+                offenders.append(str(path.relative_to(root)))
     assert offenders == []
 
 
 def test_palette_is_only_referenced_by_theme_modules() -> None:
-    """Backend/renderer modules go through ``agent_code.theme``, not ``PALETTE`` directly."""
-    allowed = {"theme.py", "ui\\theme.py", "ui/theme.py"}
+    """Backend/renderer modules go through ``agent_code.presentation.theme``, not ``PALETTE`` directly."""
+    root = Path(output_module.__file__).parent.parent
+    allowed = {
+        "presentation/theme.py",
+        "presentation/__init__.py",
+        "coding_agent/modes/interactive/theme.py",
+    }
     offenders: list[str] = []
-    for path in Path(output_module.__file__).parent.rglob("*.py"):
-        rel = str(path.relative_to(Path(output_module.__file__).parent))
+    for path in root.rglob("*.py"):
+        rel = path.relative_to(root).as_posix()
         if rel in allowed:
             continue
         if "PALETTE" in path.read_text(encoding="utf-8"):
@@ -181,7 +199,10 @@ def test_palette_is_only_referenced_by_theme_modules() -> None:
 
 def test_output_chunk_spans_roundtrip_through_transcript() -> None:
     """Spans survive JSONL serialization and resolve back to themed fragments."""
-    from agent_code.session import _parse_transcript_item, _serialize_transcript_item
+    from agent_code.coding_agent.core.session_manager import (
+        _parse_transcript_item,
+        _serialize_transcript_item,
+    )
 
     chunk = OutputChunk(
         "hello\n",

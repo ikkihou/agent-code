@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_code.hooks import _run_hook_command
-from agent_code.shell_runner import decode_subprocess_output
+from agent_code.coding_agent.core.hooks import _run_hook_command
+from agent_code.coding_agent.core.shell import decode_subprocess_output
 
 
 async def test_run_hook_command_uses_utf8_for_non_gbk_stdin_and_stdout(tmp_path: Path) -> None:

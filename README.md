@@ -17,25 +17,18 @@ A Claude-Code-style coding agent CLI built in Python 3.14, running fully on asyn
 
 The codebase is **fully async**: there are no OS threads in the package. Subprocesses use `asyncio.create_subprocess_exec` with process-group kill for abort/timeout, HTTP goes through `httpx.AsyncClient`, model streams are async iterators consumed with `async for`, and the TUI runs on the asyncio event loop.
 
-Layering is one-way: **UI (`AgentApp`) → `AgentSession` → `Agent` → `core` loop**. `AgentSession` is a headless orchestrator that emits events to the frontend; `Agent` composes product policy (settings, permissions, memory, sessions, compaction) over the stateless `core` loop; `agent_code/llm` is a leaf package that never imports the agent or UI. These rules are enforced by executable contract tests in `tests/test_repo_contracts.py` rather than prose docs — if you break the architecture, the test suite fails.
+Layering is one-way: **interactive mode (`AgentApp`) → `AgentSession` → `Agent` → generic agent engine (`agent_code/agent`) → `agent_code/llm`**. `AgentSession` is a headless orchestrator that emits events to the frontend; `Agent` composes product policy (settings, permissions, memory, sessions, compaction) over the generic engine. `agent_code/llm` and `agent_code/presentation` are leaf packages; `agent_code/coding_agent/core` is headless (never imports Textual), while `coding_agent/modes` holds the print and Textual interactive frontends. These rules are enforced by executable contract tests in `tests/test_repo_contracts.py` rather than prose docs — if you break the architecture, the test suite fails.
 
-Key modules (`agent_code/`):
+Key packages (`agent_code/`):
 
-| Module | Role |
+| Package | Role |
 | --- | --- |
-| `core/` | Stateless agent loop, events, queues, tool execution pipeline |
-| `agent.py` | Stateful `Agent` state machine: prompt assembly, streaming, tool-call policy |
-| `agent_session.py` | Headless session controller: turns, slash routing, cron polling, session switching |
-| `llm/` | Canonical message types, transforms, validation, config/registry, protocol adapters, `MockProvider` |
-| `wire.py`, `runtime.py` | Event wire types; runtime state (prompts, approvals, abort signals) |
-| `tool_execution.py`, `tools/` | Tool registry, schemas, policies, and all tool handlers |
-| `permissions.py`, `approval.py`, `command_safety.py` | Permission modes and the approval flow |
-| `session.py`, `compaction.py`, `context.py`, `memory.py` | Session persistence, compaction, token budgets, `AGENT.md`/memory loading |
-| `scheduler.py`, `hooks.py`, `file_history.py` | Cron jobs, event hooks, edit backups for `/undo` |
-| `shell_runner.py`, `fs_safety.py` | Cancellable subprocesses and filesystem guardrails |
-| `output.py`, `theme.py`, `slash.py` | Headless output chunks, palette roles, slash commands |
-| `ui/` | Textual app split into `chrome/`, `input/`, `modals/`, `styles/`, `transcript/` |
-| `cli.py` | Typer entrypoint (one-shot and interactive modes) |
+| `llm/` | Model layer: canonical message types, transforms, validation, token usage/estimates, config/registry, protocol adapters, `MockProvider` |
+| `agent/` | Generic agent engine: stateless loop, events, queues, tool protocol/execution pipeline (depends only on `llm`) |
+| `coding_agent/core/` | Coding-agent product core: `Agent`, `AgentSession`, system prompt, tools (`tools/`), compaction/context budgets (`compaction/`), sessions, permissions, approval, hooks, memory, scheduler, slash commands |
+| `coding_agent/modes/` | Run modes: `print_mode.py` (one-shot console) and `interactive/` (Textual app: `chrome/`, `input/`, `modals/`, `transcript/`, `styles/`, theme) |
+| `presentation/` | Frontend-agnostic rendering toolkit: theme/palette, output chunks, wire event protocol, transcript conversion/live buffer, diff rendering, banner, textfit |
+| `cli.py` | Typer entrypoint dispatching to print or interactive mode |
 
 ## Installation
 

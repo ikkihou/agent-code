@@ -9,11 +9,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_code.compaction import (
+from agent_code.coding_agent import (
     compact_to_budget,
     is_safe_boundary,
 )
-from agent_code.context import estimate_messages_tokens
+from agent_code.llm import estimate_messages_tokens
 
 # ---- history builders ------------------------------------------------------
 

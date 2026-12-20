@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_code.file_history import backup, latest_backup, restore
-from agent_code.slash import SlashContext, dispatch_slash
+from agent_code.coding_agent import SlashContext, dispatch_slash
+from agent_code.coding_agent.core.file_history import backup, latest_backup, restore
 
 
 def _history_dir(tmp_path: Path, rel: str) -> Path:

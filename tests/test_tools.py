@@ -5,9 +5,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from agent_code.coding_agent import ToolContext, ToolRegistry, default_tools
+from agent_code.coding_agent.core.shell import decode_subprocess_output
 from agent_code.llm import ToolCall
-from agent_code.shell_runner import decode_subprocess_output
-from agent_code.tools import ToolContext, ToolRegistry, default_tools
 
 EXPECTED_TOOLS = {
     "read_file",
@@ -46,7 +46,7 @@ def test_default_tools_schemas_are_complete() -> None:
 
 
 def test_public_api_importable() -> None:
-    from agent_code.tools import Tool, ToolFunc, ToolRegistry, default_tools  # noqa: F401
+    from agent_code.coding_agent import Tool, ToolFunc, ToolRegistry, default_tools  # noqa: F401
 
     assert Tool is not None
 
@@ -64,13 +64,16 @@ async def test_tool_registry_run_unknown_tool() -> None:
 def test_imports_have_no_circular_dependency() -> None:
     import agent_code.agent
     import agent_code.cli
-    import agent_code.slash  # noqa: F401
-    import agent_code.tools.cron
+    import agent_code.coding_agent
+    import agent_code.llm
+    import agent_code.presentation
 
     assert agent_code.agent is not None
     assert agent_code.cli is not None
-    assert agent_code.tools.cron.cron_list is not None
-    assert agent_code.slash is not None
+    assert agent_code.coding_agent.default_slash_registry is not None
+    assert agent_code.coding_agent.default_tools is not None
+    assert agent_code.llm is not None
+    assert agent_code.presentation is not None
 
 
 # ---- subprocess output decoding (Windows GBK regression) --------------------
@@ -83,7 +86,7 @@ def test_decode_subprocess_output_prefers_utf8() -> None:
 
 def test_decode_subprocess_output_falls_back_to_system_encoding(monkeypatch) -> None:
     # System commands (dir etc.) emit GBK on Chinese Windows: fall back instead of crashing.
-    import agent_code.shell_runner as sr
+    import agent_code.coding_agent.core.shell as sr
 
     monkeypatch.setattr(sr.locale, "getpreferredencoding", lambda *a: "gbk")
     assert decode_subprocess_output("中文".encode("gbk")) == "中文"
@@ -105,7 +108,7 @@ def test_decode_subprocess_output_handles_empty() -> None:
 
 
 def test_read_text_file_decodes_gbk_source(tmp_path) -> None:
-    from agent_code.fs_safety import read_text_file
+    from agent_code.coding_agent.core.filesystem import read_text_file
 
     p = tmp_path / "src.py"
     # newline="" stops Windows turning \n into \r\n so the assertions stay stable.
@@ -119,8 +122,8 @@ def test_read_text_file_decodes_gbk_source(tmp_path) -> None:
 
 async def test_file_edit_preserves_gbk_encoding(tmp_path) -> None:
     """A GBK source file must stay GBK after an edit; it must not be silently rewritten as UTF-8."""
-    from agent_code.fs_safety import read_text_file
-    from agent_code.tools.edit import file_edit
+    from agent_code.coding_agent.core.filesystem import read_text_file
+    from agent_code.coding_agent.core.tools.edit import file_edit
 
     p = tmp_path / "src.py"
     p.write_text("# 中文注释\nprint(1)\n", encoding="gbk", newline="")
@@ -139,8 +142,8 @@ async def test_file_edit_preserves_gbk_encoding(tmp_path) -> None:
 
 
 async def test_read_file_tool_reads_gbk_without_mojibake(tmp_path) -> None:
-    from agent_code.fs_safety import SkipPolicy
-    from agent_code.tools.read import read_file
+    from agent_code.coding_agent.core.filesystem import SkipPolicy
+    from agent_code.coding_agent.core.tools.read import read_file
 
     p = tmp_path / "notes.md"
     p.write_text("中文内容\n", encoding="gbk", newline="")
@@ -150,8 +153,8 @@ async def test_read_file_tool_reads_gbk_without_mojibake(tmp_path) -> None:
 
 
 async def test_read_file_offset_limit_numbers_lines(tmp_path) -> None:
-    from agent_code.fs_safety import SkipPolicy
-    from agent_code.tools.read import read_file
+    from agent_code.coding_agent.core.filesystem import SkipPolicy
+    from agent_code.coding_agent.core.tools.read import read_file
 
     p = tmp_path / "lines.txt"
     p.write_text("\n".join(f"line {i}" for i in range(1, 11)) + "\n", encoding="utf-8")
@@ -162,8 +165,8 @@ async def test_read_file_offset_limit_numbers_lines(tmp_path) -> None:
 
 
 async def test_read_file_offset_allows_file_over_whole_file_cap(tmp_path) -> None:
-    from agent_code.fs_safety import SkipPolicy
-    from agent_code.tools.read import read_file
+    from agent_code.coding_agent.core.filesystem import SkipPolicy
+    from agent_code.coding_agent.core.tools.read import read_file
 
     p = tmp_path / "big.txt"
     p.write_text("x" * 50 + "\n" + ("data\n" * 60000), encoding="utf-8")  # > 256 KiB
@@ -175,8 +178,8 @@ async def test_read_file_offset_allows_file_over_whole_file_cap(tmp_path) -> Non
 
 
 async def test_read_file_offset_rejects_bad_values(tmp_path) -> None:
-    from agent_code.fs_safety import SkipPolicy
-    from agent_code.tools.read import read_file
+    from agent_code.coding_agent.core.filesystem import SkipPolicy
+    from agent_code.coding_agent.core.tools.read import read_file
 
     p = tmp_path / "lines.txt"
     p.write_text("a\nb\nc\n", encoding="utf-8")
@@ -194,9 +197,9 @@ async def test_read_file_offset_rejects_bad_values(tmp_path) -> None:
 
 
 async def test_read_file_ranged_read_refuses_files_over_upper_bound(tmp_path, monkeypatch) -> None:
-    from agent_code.fs_safety import SkipPolicy
-    from agent_code.tools import read as read_module
-    from agent_code.tools.read import read_file
+    from agent_code.coding_agent.core.filesystem import SkipPolicy
+    from agent_code.coding_agent.core.tools import read as read_module
+    from agent_code.coding_agent.core.tools.read import read_file
 
     p = tmp_path / "big.txt"
     p.write_text("a\nb\nc\n", encoding="utf-8")
@@ -214,8 +217,7 @@ async def test_run_tool_call_validates_before_hooks_and_records_duration_and_upd
     import asyncio
     from typing import Any
 
-    from agent_code.context import TokenUsage
-    from agent_code.core.tools import (
+    from agent_code.agent import (
         AfterToolCallContext,
         AfterToolCallResult,
         BeforeToolCallContext,
@@ -223,7 +225,7 @@ async def test_run_tool_call_validates_before_hooks_and_records_duration_and_upd
         Tool,
         run_tool_call,
     )
-    from agent_code.llm import ToolCall, ToolResult
+    from agent_code.llm import TokenUsage, ToolCall, ToolResult
 
     hook_calls: list[str] = []
     updates: list[str] = []
@@ -327,7 +329,7 @@ async def test_hook_raising_type_error_is_not_reinvoked() -> None:
     """A TypeError raised *inside* a hook must propagate, not be mistaken for arity."""
     from typing import Any
 
-    from agent_code.core.tools import Tool, run_tool_call
+    from agent_code.agent import Tool, run_tool_call
     from agent_code.llm import ToolCall, ToolResult
 
     calls: list[str] = []
@@ -366,7 +368,7 @@ async def test_pending_async_update_is_cancelled_with_the_tool_call() -> None:
 
     import pytest
 
-    from agent_code.core.tools import Tool, run_tool_call
+    from agent_code.agent import Tool, run_tool_call
     from agent_code.llm import ToolCall, ToolResult
 
     started = asyncio.Event()
@@ -404,7 +406,7 @@ async def test_pending_async_update_is_cancelled_with_the_tool_call() -> None:
 async def test_run_tool_call_prepare_arguments_and_after_tool_call_overrides() -> None:
     from typing import Any
 
-    from agent_code.core.tools import AfterToolCallResult, Tool, run_tool_call
+    from agent_code.agent import AfterToolCallResult, Tool, run_tool_call
     from agent_code.llm import ToolCall, ToolResult
 
     async def _run_tool(args: dict[str, Any], _ctx: Any) -> ToolResult:

@@ -9,8 +9,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from agent_code.tools import web as web_module
-from agent_code.tools.web import _validate_url, web_fetch
+from agent_code.coding_agent.core.tools import web as web_module
+from agent_code.coding_agent.core.tools.web import _validate_url, web_fetch
 
 
 @pytest.mark.parametrize(
@@ -66,7 +66,7 @@ async def test_validate_url_allows_hostname_resolving_to_public_ip(monkeypatch) 
 
 
 async def test_web_fetch_returns_clear_error_for_private_url(tmp_path) -> None:
-    from agent_code.tools import ToolContext
+    from agent_code.coding_agent import ToolContext
 
     out = await web_fetch({"url": "http://127.0.0.1/"}, ToolContext(cwd=tmp_path))
     assert out.startswith("error:")
@@ -76,7 +76,7 @@ async def test_web_fetch_returns_clear_error_for_private_url(tmp_path) -> None:
 async def test_web_fetch_blocks_redirect_to_private_address(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_code.tools import ToolContext
+    from agent_code.coding_agent import ToolContext
 
     async def _fake_resolve(host: str, signal: object = None) -> list[str]:
         return ["93.184.216.34"]
@@ -112,7 +112,7 @@ async def test_web_fetch_blocks_redirect_to_private_address(
 
 
 async def test_http_get_follows_redirect_after_revalidating_target(monkeypatch) -> None:
-    from agent_code.tools.web import _http_get_with_abort
+    from agent_code.coding_agent.core.tools.web import _http_get_with_abort
 
     async def _fake_resolve(host: str, signal: object = None) -> list[str]:
         return ["93.184.216.34"]
@@ -155,8 +155,7 @@ async def test_web_fetch_aborts_promptly_when_abort_event_is_set(
     import threading
     import time
 
-    from agent_code.runtime import RuntimeState
-    from agent_code.tools import ToolContext
+    from agent_code.coding_agent import RuntimeState, ToolContext
 
     release = threading.Event()
 

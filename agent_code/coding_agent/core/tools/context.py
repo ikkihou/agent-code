@@ -1,0 +1,18 @@
+"""Coding-agent tool execution context bound to session policy and file-read state."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from ....agent import ToolContext as BaseToolContext
+from ..filesystem import ReadFileState, SkipPolicy
+from ..state import RuntimeState
+
+
+@dataclass
+class ToolContext(BaseToolContext):
+    """Product tool context layered over the engine's generic execution context."""
+
+    skip_policy: SkipPolicy = field(default_factory=SkipPolicy.default)
+    read_state: ReadFileState = field(default_factory=ReadFileState)
+    state: RuntimeState | None = None

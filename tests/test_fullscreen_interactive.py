@@ -13,46 +13,48 @@ from typing import Any
 
 from rich.cells import cell_len
 
-from agent_code.agent import run_agent
-from agent_code.llm import ModelResponse, ModelStreamEvent
-from agent_code.output import (
-    OutputChunk,
-    Span,
-    TranscriptItem,
-    chunk_fragments,
-    markdown_fragments,
-    pad_full_width,
+from agent_code.coding_agent import (
+    RuntimeState,
+    SlashContext,
+    ToolRegistry,
+    dispatch_slash,
+    run_agent,
 )
-from agent_code.runtime import RuntimeState
-from agent_code.slash import SlashContext, dispatch_slash
-from agent_code.tools import ToolRegistry
-from agent_code.ui.chrome.textfit import fit_width
-from agent_code.ui.input.completer import SlashCompleter
-from agent_code.ui.modals.approval import (
+from agent_code.coding_agent.modes.interactive.input.completer import SlashCompleter
+from agent_code.coding_agent.modes.interactive.modals.approval import (
     build_prompt_options,
     format_prompt_preview,
     format_prompt_question,
 )
-from agent_code.ui.transcript.events import event_to_chunks, render_user_prompt
-from agent_code.ui.transcript.live import LiveArea, cap_preview_lines, preview_lines
-from agent_code.ui.transcript.sink import (
-    ThinkingItem,
-    ToolCallItem,
-    TranscriptSink,
-)
-from agent_code.wire import (
+from agent_code.llm import ModelResponse, ModelStreamEvent
+from agent_code.presentation import (
     CommandPreview,
     DiffPreview,
     Line,
+    LiveArea,
+    OutputChunk,
     PromptEcho,
+    Span,
     TextDelta,
     ThinkingDelta,
+    ThinkingItem,
     ToolCallCompleted,
+    ToolCallItem,
     ToolCallProgress,
     ToolCallStarted,
+    TranscriptItem,
+    TranscriptSink,
     TurnEnded,
     TurnStarted,
     Wire,
+    cap_preview_lines,
+    chunk_fragments,
+    event_to_chunks,
+    fit_width,
+    markdown_fragments,
+    pad_full_width,
+    preview_lines,
+    render_user_prompt,
 )
 
 
@@ -550,7 +552,7 @@ def test_consume_batch_emits_thinking_before_the_answer() -> None:
 
 
 def test_tool_fold_formatting() -> None:
-    from agent_code.ui.transcript.events import format_tool_fold
+    from agent_code.presentation import format_tool_fold
 
     assert format_tool_fold([]) == ""
     assert format_tool_fold([("bash", "ok")]) == "✓ bash"
@@ -638,7 +640,7 @@ def test_event_to_chunks_renders_wire_events() -> None:
 
 
 def test_chunk_fragments_normalizes_plain_and_spans() -> None:
-    from agent_code.theme import style
+    from agent_code.presentation import style
 
     assert chunk_fragments(OutputChunk("plain\n")) == [("", "plain\n")]
     spanned = OutputChunk("x", spans=(Span("x", "accent"),))
@@ -655,8 +657,8 @@ def test_cap_preview_lines_marks_the_elision() -> None:
 
 
 def test_render_user_prompt_formats_prompt_blocks() -> None:
-    from agent_code.output import Span, chunk_fragments
-    from agent_code.ui.theme import PALETTE
+    from agent_code.coding_agent.modes.interactive.theme import PALETTE
+    from agent_code.presentation import Span, chunk_fragments
 
     chunk = render_user_prompt("hello")
     assert chunk.format == "plain"
@@ -691,7 +693,7 @@ def test_prompt_echo_and_live_spinner_have_exactly_one_blank_gap() -> None:
 
 def test_prompt_chunk_keeps_its_background_and_pads() -> None:
     """Prompt echoes carry their background style and pad to the commit width."""
-    from agent_code.ui.theme import PALETTE
+    from agent_code.coding_agent.modes.interactive.theme import PALETTE
 
     chunk = render_user_prompt("hello")
     fragments = chunk_fragments(chunk)
@@ -759,7 +761,7 @@ def test_markdown_wraps_at_the_requested_width() -> None:
 
 def test_commit_renders_at_the_passed_width() -> None:
     """The commit renderer wraps markdown and pads prompts at the width it is given."""
-    from agent_code.output import chunk_to_text
+    from agent_code.presentation import chunk_to_text
 
     prose = " ".join(["word"] * 200) + "\n"
     rendered = chunk_to_text(OutputChunk(prose, format="markdown"), width=72)
@@ -784,7 +786,7 @@ def test_live_tail_truncates_by_display_width() -> None:
 
 def test_console_wire_sink_writes_a_styled_transcript() -> None:
     """One-shot output also feeds a TranscriptSink, so --continue can replay it."""
-    from agent_code.cli import _ConsoleWireSink
+    from agent_code.coding_agent.modes.print_mode import _ConsoleWireSink
 
     chunks: list[TranscriptItem] = []
     sink = _ConsoleWireSink(chunks.append)
@@ -798,7 +800,7 @@ def test_console_wire_sink_writes_a_styled_transcript() -> None:
 
 def test_transcript_prompt_style_survives_resume(tmp_path: Path) -> None:
     """Transcript fragments round-trip through JSONL and still render on replay."""
-    from agent_code.session import Session
+    from agent_code.coding_agent import Session
 
     session = Session.create(tmp_path)
     session.append_transcript(render_user_prompt("hello"))
@@ -913,7 +915,7 @@ def test_sessions_slash_with_records_returns_text(tmp_path: Path) -> None:
     the scrollback print ``<rich.table.Table object at 0x...>`` -- both frontends now
     get the rendered text.
     """
-    from agent_code.session import Session
+    from agent_code.coding_agent import Session
 
     session = Session.create(tmp_path)
     result = dispatch_slash(
@@ -967,8 +969,8 @@ def test_slash_completer_ignores_non_command_input() -> None:
 
 
 def test_bottom_toolbar_only_shows_mode_and_model() -> None:
-    from agent_code.runtime import TodoItem
-    from agent_code.ui.chrome.status import bottom_toolbar
+    from agent_code.coding_agent import TodoItem
+    from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
 
     state = RuntimeState(permission_mode="plan", model="mock")
     state.todo_store = [TodoItem(content="task", status="in_progress", active_form="working")]
@@ -978,8 +980,8 @@ def test_bottom_toolbar_only_shows_mode_and_model() -> None:
 
 def test_bottom_toolbar_shows_context_usage() -> None:
     """With a live budget the toolbar gains a token bar; hot styling at threshold."""
-    from agent_code.context import ContextBudget
-    from agent_code.ui.chrome.status import bottom_toolbar
+    from agent_code.coding_agent import ContextBudget
+    from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
 
     state = RuntimeState(permission_mode="default", model="mock")
     budget = ContextBudget(window_tokens=100_000)
@@ -1003,7 +1005,7 @@ def test_bottom_toolbar_shows_context_usage() -> None:
 
 def test_bottom_toolbar_mode_segment_tint_tracks_permission_mode() -> None:
     """The mode segment's color class follows the permission mode."""
-    from agent_code.ui.chrome.status import bottom_toolbar
+    from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
 
     for mode, cls in [
         ("default", "mode.default"),
@@ -1016,7 +1018,7 @@ def test_bottom_toolbar_mode_segment_tint_tracks_permission_mode() -> None:
 
 def test_bottom_toolbar_omits_context_without_budget() -> None:
     """No budget (one-shot state) -> no context segment, no misleading zero."""
-    from agent_code.ui.chrome.status import bottom_toolbar
+    from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
 
     state = RuntimeState(permission_mode="default", model="mock")
     text = "".join(t for _s, t in bottom_toolbar(state))
