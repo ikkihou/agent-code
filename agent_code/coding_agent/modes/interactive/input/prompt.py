@@ -53,6 +53,7 @@ class PromptInput(TextArea):
             classes=classes,
             disabled=disabled,
         )
+        self.cursor_blink = False
         self.completion_handler: Callable[[str], bool] | None = None
         self.prompt_key_handler: Callable[[str], bool] | None = None
         self.paste_cache: PasteCache | None = None

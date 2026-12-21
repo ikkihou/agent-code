@@ -44,37 +44,38 @@ PaletteSlot = Literal[
 class Palette:
     """Color tokens shared between Python Rich renderers and ``styles/default.tcss``.
 
-    Tuned to the Vesper palette: near-black canvas, white foreground, orange accent,
-    and peppermint for success/info highlights.
+    Tuned to the Gruvbox Dark Soft palette: warm charcoal canvas, cream foreground,
+    golden yellow accent, and aqua/green highlights.
     """
 
     # Chrome surfaces and borders
-    bg: str = "#101010"
-    surface: str = "#101010"
-    panel: str = "#1c1c1c"
-    line: str = "#232323"
-    line_strong: str = "#343434"
+    bg: str = "#32302f"
+    surface: str = "#32302f"
+    panel: str = "#3c3836"
+    line: str = "#3c3836"
+    line_strong: str = "#504945"
 
     # Foreground hierarchy
-    fg: str = "#ffffff"
-    muted: str = "#a0a0a0"
-    faint: str = "#707070"
+    fg: str = "#ebdbb2"
+    muted: str = "#bdae93"
+    faint: str = "#a89984"
 
     # Accents
-    accent: str = "#ffc799"
-    accent_alt: str = "#99ffe4"
-    blue: str = "#7aa2f7"
+    accent: str = "#fabd2f"
+    accent_alt: str = "#8ec07c"
+    blue: str = "#83a598"
 
     # Semantic indicators
-    success: str = "#99ffe4"
-    warning: str = "#ffcfa8"
-    error: str = "#ff8080"
-    info: str = "#99ffe4"
+    success: str = "#b8bb26"
+    warning: str = "#d79921"
+    error: str = "#fb4934"
+    info: str = "#8ec07c"
 
-    # Badges, selection, and prompt echo
-    on_accent: str = "#000000"
-    selection: str = "#333333"
-    echo: str = "#1f1a17"
+    # Badges, selection, cursor, and prompt echo
+    on_accent: str = "#282828"
+    selection: str = "#504945"
+    echo: str = "#504945"
+    cursor: str = "#fbf1c7"
 
     def css_variables(self) -> dict[str, str]:
         """Export custom CSS variables not already covered by Textual's standard Theme slots."""

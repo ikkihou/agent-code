@@ -72,6 +72,12 @@ Screen:inline {
     background: transparent;
 }
 
+#prompt .text-area--cursor {
+    background: $cursor;
+    color: $background;
+    text-style: none;
+}
+
 #status-info {
     height: auto;
     margin: 0;

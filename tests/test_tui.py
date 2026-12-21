@@ -2138,6 +2138,12 @@ def test_prompt_input_is_minimal_and_collapsible_spans_track_state(
             assert not prompt.border_title
             assert not prompt.border_subtitle
             assert prompt.placeholder == ""
+            assert prompt.cursor_blink is False
+            from agent_code.coding_agent.modes.interactive.theme import PALETTE
+
+            cursor_style = prompt.get_component_rich_style("text-area--cursor")
+            assert cursor_style.bgcolor is not None and cursor_style.bgcolor.name == PALETTE.cursor
+            assert cursor_style.color is not None and cursor_style.color.name == PALETTE.bg
             assert prompt.has_class("mode-default")
 
             await pilot.press("shift+tab")
