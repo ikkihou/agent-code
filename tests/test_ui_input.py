@@ -10,7 +10,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_code.coding_agent.modes.interactive.input.completer import FileMentionCompleter
-from agent_code.coding_agent.modes.interactive.input.paste import PasteCache, is_oversized_paste
+from agent_code.coding_agent.modes.interactive.input.paste import (
+    PASTE_PLACEHOLDER_LINES,
+    PasteCache,
+    is_oversized_paste,
+    normalize_newlines,
+)
 
 
 def _make_tree(tmp_path: Path) -> Path:
@@ -182,10 +187,25 @@ def test_mention_directory_completion_keeps_trailing_slash(tmp_path: Path) -> No
 
 
 def test_oversized_paste_threshold() -> None:
+    limit = PASTE_PLACEHOLDER_LINES
     assert not is_oversized_paste("one line")
     assert not is_oversized_paste("a\nb\nc")  # exactly 3 lines, tiny
-    assert not is_oversized_paste("\n".join(f"l{i}" for i in range(30)))
-    assert is_oversized_paste("\n".join(f"l{i}" for i in range(31)))
+    assert not is_oversized_paste("\n".join(f"l{i}" for i in range(limit)))
+    assert is_oversized_paste("\n".join(f"l{i}" for i in range(limit + 1)))
+    # Windows console pastes use CR or CRLF line endings.
+    assert is_oversized_paste("\r".join(f"l{i}" for i in range(limit + 1)))
+    assert is_oversized_paste("\r\n".join(f"l{i}" for i in range(limit + 1)))
+    assert not is_oversized_paste("\r".join(f"l{i}" for i in range(limit)))
+
+
+def test_paste_cache_normalizes_cr_line_endings() -> None:
+    cache = PasteCache()
+    content = "\r\n".join(f"line {i}" for i in range(40))
+    token = cache.register(content)
+
+    assert token == "[Pasted text #1 +40 lines]"
+    assert cache.expand(token) == "\n".join(f"line {i}" for i in range(40))
+    assert normalize_newlines("a\r\nb\rc\n") == "a\nb\nc\n"
 
 
 def test_paste_cache_register_and_expand_roundtrip() -> None:

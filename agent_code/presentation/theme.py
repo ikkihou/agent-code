@@ -229,6 +229,7 @@ TOKENS: dict[str, StyleToken] = {
     "prompt.question": StyleToken(fg="muted"),
     "prompt.question.line": StyleToken(fg="accent", bold=True),
     "prompt.arrow": StyleToken(fg="faint"),
+    "prompt.token": StyleToken(fg="accent", bg="echo", bold=True),
     "prompt.echo.mark": StyleToken(fg="accent", bg="echo", bold=True),
     "prompt.echo": StyleToken(fg="fg", bg="echo"),
     # Slash command output

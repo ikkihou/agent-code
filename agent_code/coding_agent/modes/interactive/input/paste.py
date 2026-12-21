@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-PASTE_PLACEHOLDER_LINES = 30
+import re
+
+PASTE_PLACEHOLDER_LINES = 10
 _MAX_PASTE_CHARS = 200_000
+PASTE_TOKEN_RE = re.compile(r"\[Pasted text #\d+ \+\d+ lines\]")
+
+
+def normalize_newlines(text: str) -> str:
+    """Normalize CRLF and lone CR line endings to LF (Windows console pastes use CR)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def is_oversized_paste(text: str) -> bool:
     """Return True when ``text`` exceeds ``PASTE_PLACEHOLDER_LINES`` lines."""
-    return text.count("\n") + 1 > PASTE_PLACEHOLDER_LINES
+    return normalize_newlines(text).count("\n") + 1 > PASTE_PLACEHOLDER_LINES
 
 
 class PasteCache:
@@ -20,10 +28,10 @@ class PasteCache:
 
     def register(self, text: str) -> str:
         """Cache ``text`` (capped at ``_MAX_PASTE_CHARS``) and return its placeholder token."""
-        content = text
-        if len(text) > _MAX_PASTE_CHARS:
-            dropped = len(text) - _MAX_PASTE_CHARS
-            content = text[:_MAX_PASTE_CHARS] + f"\n[... truncated, {dropped} chars dropped]"
+        content = normalize_newlines(text)
+        if len(content) > _MAX_PASTE_CHARS:
+            dropped = len(content) - _MAX_PASTE_CHARS
+            content = content[:_MAX_PASTE_CHARS] + f"\n[... truncated, {dropped} chars dropped]"
         entry_id = self._next_id
         self._next_id += 1
         lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)

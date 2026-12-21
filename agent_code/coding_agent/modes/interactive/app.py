@@ -60,7 +60,6 @@ class AgentApp(App[None]):
             "steer_queued",
             "steer queued prompt",
             show=False,
-            priority=True,
         ),
         Binding(
             "ctrl+o",

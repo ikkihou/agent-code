@@ -1224,6 +1224,192 @@ def test_prompt_input_placeholders_oversized_paste_and_expands_on_submit(tmp_pat
     assert submitted_turns and "line 39" in submitted_turns[0]
 
 
+def test_prompt_input_placeholders_windows_cr_paste(tmp_path: Path) -> None:
+    """Windows console bracketed pastes line-split with CR; they must still collapse."""
+    from textual.events import Paste
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.query_one(PromptInput)
+            big_paste = "\r".join(f"line {i}" for i in range(40))
+            prompt.post_message(Paste(big_paste))
+            await pilot.pause()
+
+            assert prompt.text == "[Pasted text #1 +40 lines]"
+            assert app._paste_cache.expand(prompt.text) == "\n".join(
+                f"line {i}" for i in range(40)
+            )
+
+            prompt.load_text("")
+            prompt.post_message(Paste("first\r\nsecond"))
+            await pilot.pause()
+            assert prompt.text == "first\nsecond"
+
+    asyncio.run(run())
+
+
+def test_prompt_input_placeholders_oversized_clipboard_paste(tmp_path: Path) -> None:
+    """Ctrl+V collapses oversized clipboard pastes just like bracketed paste events."""
+    submitted_turns: list[str] = []
+
+    async def _record_turn(line: str, wire: object) -> None:
+        submitted_turns.append(line)
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        app.agent_session.run_turn = _record_turn
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.query_one(PromptInput)
+            big_paste = "\n".join(f"line {i}" for i in range(40))
+            app.copy_to_clipboard(big_paste)
+            await pilot.press("ctrl+v")
+            await pilot.pause()
+
+            assert prompt.text == "[Pasted text #1 +40 lines]"
+            assert "line 39" not in prompt.text
+
+            await pilot.press("enter")
+            await pilot.pause()
+            assert "[Pasted text #1 +40 lines]" in _log_text(app)
+            assert prompt.text == ""
+
+            app.copy_to_clipboard("short\npaste")
+            await pilot.press("ctrl+v")
+            await pilot.pause()
+            assert prompt.text == "short\npaste"
+
+    asyncio.run(run())
+    assert submitted_turns and "line 39" in submitted_turns[0]
+
+
+def test_prompt_input_placeholders_unbracketed_key_stream_paste(tmp_path: Path) -> None:
+    """ConPTY/Windows terminals may deliver paste as a stream of key events, not Paste.
+
+    Feed raw terminal bytes through Textual's xterm parser so the test exercises the
+    same Key-event path used when bracketed-paste markers are stripped.
+    """
+    from textual._xterm_parser import XTermParser
+
+    async def run() -> None:
+        for separator in ("\n", "\r\n"):
+            submitted_turns: list[str] = []
+
+            async def _record_turn(line: str, wire: object) -> None:
+                submitted_turns.append(line)
+
+            app = _make_app(tmp_path)
+            app.agent_session.run_turn = _record_turn
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                prompt = app.query_one(PromptInput)
+                raw_paste = separator.join(f"line {i}" for i in range(40))
+                parser = XTermParser()
+                for event in parser.feed(raw_paste):
+                    app.post_message(event)
+
+                for _ in range(100):
+                    await asyncio.sleep(0.02)
+                    await pilot.pause()
+                    if prompt.text == "[Pasted text #1 +40 lines]":
+                        break
+                assert prompt.text == "[Pasted text #1 +40 lines]"
+                assert "line 39" not in prompt.text
+
+                await pilot.press("enter")
+                await pilot.pause()
+                assert "[Pasted text #1 +40 lines]" in _log_text(app)
+            assert submitted_turns and "line 39" in submitted_turns[0]
+
+            app2 = _make_app(tmp_path)
+            async with app2.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                prompt = app2.query_one(PromptInput)
+                parser = XTermParser()
+                for event in parser.feed("first\nsecond"):
+                    app2.post_message(event)
+                for _ in range(100):
+                    await asyncio.sleep(0.02)
+                    await pilot.pause()
+                    if prompt.text == "first\nsecond":
+                        break
+                assert prompt.text == "first\nsecond"
+
+    asyncio.run(run())
+
+
+def test_prompt_input_highlights_paste_tokens(tmp_path: Path) -> None:
+    """Cached paste tokens are styled distinctly in the prompt editor."""
+    from rich.style import Style
+    from textual.events import Paste
+
+    from agent_code.presentation import style
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.query_one(PromptInput)
+            big_paste = "\n".join(f"line {i}" for i in range(40))
+            prompt.post_message(Paste(big_paste))
+            await pilot.pause()
+            token = prompt.text
+            prompt.load_text(f"café {token}")
+            await pilot.pause()
+
+            token_style = Style.parse(style("prompt.token"))
+            segments = [
+                segment
+                for segment in prompt._render_line(0)
+                if segment.text == token
+            ]
+            assert segments
+            assert segments[0].style == token_style
+
+    asyncio.run(run())
+
+
+def test_prompt_input_deletes_paste_tokens_atomically(tmp_path: Path) -> None:
+    """Backspace/Delete remove the whole placeholder token, not one character."""
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.query_one(PromptInput)
+            prompt.paste_cache = app._paste_cache
+            token = prompt.paste_cache.register("\n".join(f"line {i}" for i in range(40)))
+
+            prompt.load_text(token)
+            prompt.move_cursor((0, len(token)))
+            await pilot.press("backspace")
+            await pilot.pause()
+            assert prompt.text == ""
+            assert prompt.cursor_location == (0, 0)
+
+            prompt.load_text(token)
+            prompt.move_cursor((0, 10))
+            await pilot.press("backspace")
+            await pilot.pause()
+            assert prompt.text == ""
+
+            prompt.load_text(f"x{token}")
+            prompt.move_cursor((0, 1))
+            await pilot.press("backspace")
+            await pilot.pause()
+            assert prompt.text == token
+
+            prompt.load_text(token)
+            prompt.move_cursor((0, 0))
+            await pilot.press("delete")
+            await pilot.pause()
+            assert prompt.text == ""
+
+    asyncio.run(run())
+
+
 def test_stylesheet_contains_no_hex_literals() -> None:
     """styles/default.tcss must resolve colors through AGENT_THEME variables, not inline hex."""
     import re
