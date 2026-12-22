@@ -8,6 +8,7 @@ the Textual frontend share.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from agent_code.coding_agent import (
     run_agent,
 )
 from agent_code.coding_agent.modes.interactive.input.completer import SlashCompleter
-from agent_code.coding_agent.modes.interactive.modals.approval import (
+from agent_code.coding_agent.modes.interactive.prompts import (
     build_prompt_options,
     format_prompt_preview,
     format_prompt_question,
@@ -988,34 +989,40 @@ def test_slash_completer_ignores_non_command_input() -> None:
 
 
 def test_status_info_shows_mode_model_and_provider() -> None:
-    from agent_code.coding_agent import TodoItem
-    from agent_code.coding_agent.modes.interactive.chrome.status import status_info_fragments
+    from agent_code.coding_agent.modes.interactive.chrome.status import (
+        StatusInfoView,
+        status_info_fragments,
+    )
 
-    state = RuntimeState(permission_mode="plan", model="mock", provider="demo")
-    state.todo_store = [TodoItem(content="task", status="in_progress", active_form="working")]
-    fragments = status_info_fragments(state)
+    view = StatusInfoView(permission_mode="plan", model="mock", provider="demo")
+    fragments = status_info_fragments(view)
     assert "".join(text for _style, text in fragments) == "plan · mock demo"
 
 
 def test_bottom_toolbar_shows_context_usage() -> None:
-    """With a live budget the bottom line gains compact token/percent usage; hot styling at threshold."""
-    from agent_code.coding_agent import ContextBudget
-    from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
+    """With a context snapshot the bottom line gains compact token/percent usage; hot styling at threshold."""
+    from agent_code.coding_agent.modes.interactive.chrome.status import (
+        ContextView,
+        StatusInfoView,
+        StatusView,
+        bottom_toolbar,
+    )
 
-    state = RuntimeState(permission_mode="default", model="mock")
-    budget = ContextBudget(window_tokens=100_000)
-    budget.reset(42_000)
-    state.context_budget = budget
-    fragments = bottom_toolbar(state)
+    info = StatusInfoView(permission_mode="default", model="mock")
+    view = StatusView(info=info, context=ContextView(estimated_tokens=42_000, usage_ratio=0.42))
+    fragments = bottom_toolbar(view)
     text = "".join(t for _s, t in fragments)
     assert "42.0K (42%)" in text
     assert all("ctx.hot" not in s for s, _t in fragments)
-    # Each segment carries its own color class.
+    # Each segment carries its own semantic style token.
     assert any("seg.ctx" in s for s, _t in fragments)
 
-    # At/above the compact threshold the segment switches to the warning style.
-    budget.reset(95_000)
-    hot = bottom_toolbar(state)
+    # At/above the critical threshold the segment switches to the warning style.
+    hot_view = StatusView(
+        info=info,
+        context=ContextView(estimated_tokens=95_000, usage_ratio=0.95),
+    )
+    hot = bottom_toolbar(hot_view)
     assert "95.0K (95%)" in "".join(t for _s, t in hot)
     assert any("ctx.critical" in s for s, _t in hot)
 
@@ -1023,27 +1030,120 @@ def test_bottom_toolbar_shows_context_usage() -> None:
 def test_status_info_mode_segment_tint_tracks_permission_mode() -> None:
     """Every permission mode uses the blue mode accent."""
     from agent_code.coding_agent.modes.interactive.chrome.status import (
+        StatusInfoView,
         render_status_info,
         status_info_fragments,
     )
     from agent_code.coding_agent.modes.interactive.theme import PALETTE
 
-    for mode, cls in [
+    for mode, token in [
         ("default", "mode.default"),
         ("plan", "mode.plan"),
         ("fullAccess", "mode.full"),
     ]:
-        state = RuntimeState(permission_mode=mode, model="mock")
-        assert any(cls in s for s, _t in status_info_fragments(state)), mode
-        rendered = render_status_info(state)
+        info = StatusInfoView(permission_mode=mode, model="mock")
+        assert any(token in s for s, _t in status_info_fragments(info)), mode
+        rendered = render_status_info(info)
         assert any(PALETTE.blue in str(span.style) for span in rendered.spans), mode
 
 
 def test_bottom_toolbar_omits_context_without_budget() -> None:
-    """No budget (one-shot state) -> no context segment, no misleading zero."""
-    from agent_code.coding_agent.modes.interactive.chrome.status import bottom_toolbar
+    """No context snapshot -> no context segment, no misleading zero."""
+    from agent_code.coding_agent.modes.interactive.chrome.status import (
+        StatusInfoView,
+        StatusView,
+        bottom_toolbar,
+    )
 
-    state = RuntimeState(permission_mode="default", model="mock")
-    text = "".join(t for _s, t in bottom_toolbar(state))
+    view = StatusView(info=StatusInfoView(permission_mode="default", model="mock"))
+    text = "".join(t for _s, t in bottom_toolbar(view))
     assert "tokens" not in text
     assert "K (" not in text
+
+
+def test_status_presenter_maps_runtime_state_and_context_budget(tmp_path: Path) -> None:
+    from agent_code.coding_agent import ContextBudget
+    from agent_code.coding_agent.modes.interactive.presenters.status_presenter import (
+        StatusPresenter,
+    )
+
+    state = RuntimeState(permission_mode="plan", model="model-x", provider="prov")
+    budget = ContextBudget(window_tokens=100_000)
+    budget.reset(42_000)
+    state.context_budget = budget
+    presenter = StatusPresenter(state, tmp_path)
+    view = presenter.view(80)
+    assert view.info.permission_mode == "plan"
+    assert view.info.model == "model-x"
+    assert view.info.provider == "prov"
+    assert view.cwd == tmp_path
+    assert view.context is not None
+    assert view.context.estimated_tokens == 42_000
+    assert abs(view.context.usage_ratio - 0.42) < 1e-9
+
+
+async def test_status_presenter_view_for_width_reschedules_stale_git(tmp_path: Path) -> None:
+    from agent_code.coding_agent.modes.interactive.chrome.status import GitInfo
+    from agent_code.coding_agent.modes.interactive.presenters.status_presenter import (
+        StatusPresenter,
+    )
+
+    calls: list[Path | None] = []
+
+    def probe(cwd: Path | None) -> GitInfo:
+        calls.append(cwd)
+        return GitInfo(branch=f"b{len(calls)}")
+
+    presenter = StatusPresenter(
+        RuntimeState(permission_mode="default", model="mock"),
+        tmp_path,
+        git_ttl=0.01,
+        git_probe=probe,
+    )
+    try:
+        presenter.view_for_width(80)
+        for _ in range(100):
+            await asyncio.sleep(0.005)
+            if calls:
+                break
+        assert calls == [tmp_path]
+        await asyncio.sleep(0.03)
+        presenter.view_for_width(80)
+        for _ in range(100):
+            await asyncio.sleep(0.005)
+            if len(calls) == 2 and presenter.view().git.branch == "b2":
+                break
+        assert len(calls) == 2
+        assert presenter.view().git.branch == "b2"
+    finally:
+        presenter.close()
+
+
+async def test_status_presenter_probes_git_asynchronously(tmp_path: Path) -> None:
+    """Git probing is scheduled off the synchronous refresh path and updates the snapshot."""
+    from agent_code.coding_agent.modes.interactive.chrome.status import GitInfo
+    from agent_code.coding_agent.modes.interactive.presenters.status_presenter import (
+        StatusPresenter,
+    )
+
+    state = RuntimeState(permission_mode="default", model="mock")
+    calls: list[Path | None] = []
+
+    def probe(cwd: Path | None) -> GitInfo:
+        calls.append(cwd)
+        return GitInfo(branch="main", dirty=True)
+
+    presenter = StatusPresenter(state, tmp_path, git_probe=probe)
+    try:
+        presenter.refresh()
+        assert calls == []
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if presenter.view().git.branch:
+                break
+        assert calls == [tmp_path]
+        view = presenter.view()
+        assert view.git.branch == "main"
+        assert view.git.dirty is True
+    finally:
+        presenter.close()

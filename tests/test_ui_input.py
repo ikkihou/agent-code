@@ -9,13 +9,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_code.coding_agent.modes.interactive.input.completer import FileMentionCompleter
+from agent_code.coding_agent import default_slash_registry
+from agent_code.coding_agent.modes.interactive.input.completer import (
+    CompletionSource,
+    FileMentionCompleter,
+)
+from agent_code.coding_agent.modes.interactive.input.history import PromptHistory
 from agent_code.coding_agent.modes.interactive.input.paste import (
     PASTE_PLACEHOLDER_LINES,
     PasteCache,
     is_oversized_paste,
     normalize_newlines,
 )
+from agent_code.coding_agent.modes.interactive.input.paste_burst import PasteBurst
 
 
 def _make_tree(tmp_path: Path) -> Path:
@@ -241,3 +247,104 @@ def test_paste_cache_truncates_huge_content() -> None:
 
     assert len(expanded) < 300_000
     assert "truncated" in expanded
+
+
+def test_paste_burst_coalesces_rapid_keys_and_normalizes_crlf() -> None:
+    burst = PasteBurst(gap_s=0.02)
+    burst.remember_key(1.0, (0, 0), (0, 1), "a")
+    assert burst.is_in_burst(1.01)
+    assert not burst.is_in_burst(1.05)
+
+    last = burst.take_last_key()
+    assert last is not None and burst.begin_from_last_key(last)
+    burst.append_raw("b")
+    burst.append_raw("\r")
+    burst.append_raw("\n")
+    burst.append_raw("c")
+    assert burst.is_active
+    assert burst.take() == ((0, 0), "ab\nc")
+    assert not burst.is_active
+
+
+def test_prompt_history_preserves_draft_and_recalls_entries() -> None:
+    history = PromptHistory()
+    history.record("first")
+    history.record("second")
+    history.record("second")
+
+    assert history.previous("draft") == "second"
+    assert history.previous("") == "first"
+    assert history.previous("") == "first"
+    assert history.next() == "second"
+    assert history.next() == "draft"
+    assert history.next() is None
+
+
+def test_prompt_key_router_precedence_and_fallbacks() -> None:
+    from typing import Any, cast
+
+    from agent_code.coding_agent.modes.interactive.input.key_router import PromptKeyRouter
+    from agent_code.coding_agent.modes.interactive.input.prompt import PromptInput
+
+    events: list[Any] = []
+
+    class _FakePrompt:
+        Submitted = PromptInput.Submitted
+        text = "hello"
+
+        def recall_previous_history(self) -> bool:
+            events.append("history_prev")
+            return False
+
+        def recall_next_history(self) -> bool:
+            return False
+
+        def post_message(self, message: PromptInput.Submitted) -> None:
+            events.append(("post", message.text))
+
+        def insert(self, text: str) -> None:
+            events.append(("insert", text))
+
+    class _Modal:
+        is_active = True
+
+        def handle_key(self, key: str) -> bool:
+            events.append(("modal", key))
+            return key != "x"
+
+    class _Completion:
+        def handle_key(self, key: str) -> bool:
+            events.append(("completion", key))
+            return key == "tab"
+
+    prompt = cast(PromptInput, cast(Any, _FakePrompt()))
+    router = PromptKeyRouter(
+        prompt,
+        modal=_Modal(),
+        completion=_Completion(),
+        on_steer=lambda: events.append("steer"),
+    )
+
+    assert router.intercept_before_text("y") is True
+    assert events[-1] == ("modal", "y")
+    assert router.intercept_before_text("x") is False
+    events.clear()
+    assert router.handle_key("tab") is True
+    assert events == [("completion", "tab")]
+    events.clear()
+    assert router.handle_key("enter") is True
+    assert events == [("completion", "enter"), ("post", "hello")]
+    events.clear()
+    assert router.handle_key("ctrl+j") is True
+    assert events == ["steer"]
+    events.clear()
+    assert router.handle_key("alt+enter") is True
+    assert events == [("insert", "\n")]
+
+
+def test_completion_source_requires_thread_matches_mention_fallback(tmp_path: Path) -> None:
+    source = CompletionSource(default_slash_registry(), tmp_path)
+    assert source.requires_thread("/he") is False
+    assert source.requires_thread("/resume abc") is True
+    assert source.requires_thread("/resume foo @bar") is True
+    assert source.requires_thread("plain words") is False

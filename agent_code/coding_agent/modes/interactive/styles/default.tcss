@@ -1,8 +1,7 @@
 /* Agent REPL styles.
  *
- * Kept under agent_code/ui/styles/ (loaded via AgentApp.CSS_PATH) so the look can be
- * tuned, or overridden per-theme, without editing Python. Textual resolves this path
- * relative to agent_code/ui/app.py.
+ * Kept under modes/interactive/styles/ (loaded via AgentApp.CSS_PATH) so the look
+ * can be tuned, or overridden per-theme, without editing Python.
  */
 
 /* Inline mode gives the screen a "tall" (half-cell) border top and bottom. The top one
@@ -40,7 +39,8 @@ Screen:inline {
     background: $surface;
 }
 
-#completion {
+#completion,
+#prompt-menu {
     height: auto;
     max-height: 16;
     display: none;
@@ -50,7 +50,8 @@ Screen:inline {
     background: $panel;
 }
 
-#completion > .option-list--option-highlighted {
+#completion > .option-list--option-highlighted,
+#prompt-menu > .option-list--option-highlighted {
     background: $selection;
     color: $foreground;
 }
@@ -106,7 +107,8 @@ Screen:inline {
     scrollbar-color-active: $accent;
 }
 
-#completion {
+#completion,
+#prompt-menu {
     scrollbar-background: $panel;
     scrollbar-background-hover: $panel;
     scrollbar-background-active: $panel;
@@ -126,7 +128,7 @@ Screen:inline {
 
 /* Every committed block (prose, step, thinking, tool call) keeps a two-cell gutter on both
    sides, so the conversation never touches the terminal edges. Must match
-   ``BlockLog.BLOCK_GUTTER``: ``content_width()`` subtracts it before wrapping. */
+   ``interactive.layout.BLOCK_GUTTER``: ``content_width()`` subtracts it before wrapping. */
 #log > .text,
 #log > .step,
 #log > .thinking,

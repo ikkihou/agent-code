@@ -16,7 +16,7 @@ from ...core.state import RuntimeState
 from ...core.system_prompt import build_system_prompt
 from ...core.tools import default_tools
 from .app import run_interactive_shell
-from .transcript.block_log import BLOCK_GUTTER
+from .layout import BLOCK_GUTTER
 
 
 def run_interactive_mode(

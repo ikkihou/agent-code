@@ -1,8 +1,6 @@
-"""Conversation block widgets and detail formatting: TextBlock, ThinkingBlock, ToolCallBlock, StepBlock."""
+"""Conversation block widgets: TextBlock, ThinkingBlock, ToolCallBlock, StepBlock."""
 
 from __future__ import annotations
-
-import json
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -17,30 +15,16 @@ from .....presentation import (
     ThinkingItem,
     ToolCallItem,
     chunk_to_text,
-    diff_line_style,
-    format_step_title,
     format_tool_call,
-    render_diff,
     style,
 )
-
-_READ_TOOLS = frozenset({"read_file", "list_files", "glob", "grep"})
-_EDIT_TOOLS = frozenset({"file_edit", "file_write"})
-_COMMAND_TOOLS = frozenset({"bash"})
-
-
-def _duration_label(duration: float) -> str:
-    """Format a positive thinking duration as milliseconds under 1s, else seconds."""
-    if duration < 1:
-        return f"{max(1, round(duration * 1000))}ms"
-    return f"{duration:.1f}s"
-
-
-def _format_thinking_title(duration: float) -> str:
-    """Format the ThinkingBlock header (e.g. ``Thought: 184ms``)."""
-    if duration <= 0:
-        return "Thought"
-    return f"Thought: {_duration_label(duration)}"
+from .formatting import (
+    StepMetrics,
+    duration_label,
+    format_thinking_title,
+    format_tool_detail,
+    style_exploration_label,
+)
 
 
 def _extract_logical_selection(selection: Selection, text: str) -> str | None:
@@ -77,9 +61,7 @@ def _extract_logical_selection(selection: Selection, text: str) -> str | None:
     return "\n".join(parts).rstrip("\n")
 
 
-def _selection_from_rendered(
-    selection: Selection, rendered: object
-) -> tuple[str, str] | None:
+def _selection_from_rendered(selection: Selection, rendered: object) -> tuple[str, str] | None:
     """Return ``(selected_text, "\\n")`` extracted from a widget's rendered content."""
     text = _extract_logical_selection(selection, str(rendered))
     return None if text is None else (text, "\n")
@@ -124,7 +106,7 @@ def _style_thinking_label(duration: float) -> Content:
     text.append("Thought", style=style("thinking.label"))
     if duration > 0:
         text.append(": ", style=style("thinking.duration"))
-        text.append(_duration_label(duration), style=style("thinking.duration"))
+        text.append(duration_label(duration), style=style("thinking.duration"))
     return Content.from_rich_text(text)
 
 
@@ -159,41 +141,6 @@ def _style_tool_label(title: str, status: str) -> Content:
     if suffix:
         text.append(suffix, style=style("tool.suffix"))
     return Content.from_rich_text(text)
-
-
-def _style_step_label(
-    *,
-    commands: int = 0,
-    edits: int = 0,
-    thoughts: int = 0,
-    reads: int = 0,
-    tools: int = 0,
-    has_error: bool = False,
-    has_warn: bool = False,
-) -> Content:
-    """Return the plain StepBlock summary label so CSS controls its color states."""
-    del has_error, has_warn
-    return Content(
-        format_step_title(
-            commands=commands,
-            edits=edits,
-            thoughts=thoughts,
-            reads=reads,
-            tools=tools,
-        )
-    )
-
-
-def _style_exploration_label(read_count: int, failed_count: int = 0) -> Text:
-    """Build the compact ``→ Explored: N reads`` row for grouped read tools."""
-    text = Text()
-    text.append("→ ", style=style("tool.explore.arrow"))
-    text.append("Explored: ", style=style("tool.explore.label"))
-    noun = "read" if read_count == 1 else "reads"
-    text.append(f"{read_count} {noun}", style=style("tool.explore.count"))
-    if failed_count:
-        text.append(f" · {failed_count} failed", style=style("tool.explore.error"))
-    return text
 
 
 def _apply_styled_label(block: Collapsible, styled: Content) -> None:
@@ -272,7 +219,7 @@ class ThinkingBlock(_StyledTitleCollapsible):
     """Block displaying a single extended-thinking segment with its reasoning visible."""
 
     def __init__(self, item: ThinkingItem) -> None:
-        title = _format_thinking_title(item.duration)
+        title = format_thinking_title(item.duration)
         self._styled_label = _style_thinking_label(item.duration)
         super().__init__(
             _SelectableStatic(
@@ -304,80 +251,7 @@ class ExplorationBlock(_SelectableStatic):
         if item.status == "error":
             self.failed_count += 1
         self.items.append(item)
-        self.update(_style_exploration_label(self.read_count, self.failed_count))
-
-
-def _append_dict_args(detail: Text, parsed: dict[object, object]) -> None:
-    """Append syntax-highlighted ``key: value`` lines for a tool argument dictionary."""
-    for index, (raw_key, value) in enumerate(parsed.items()):
-        if index:
-            detail.append("\n")
-        detail.append(f"{raw_key}", style=style("detail.key"))
-        detail.append(": ", style=style("detail.sep"))
-        if isinstance(value, str):
-            if "\n" in value:
-                detail.append("\n")
-                for line_idx, line in enumerate(value.splitlines()):
-                    if line_idx:
-                        detail.append("\n")
-                    detail.append(f"  {line}", style=style("detail.value"))
-            else:
-                detail.append(value, style=style("detail.value"))
-        else:
-            detail.append(json.dumps(value, ensure_ascii=False), style=style("detail.value.alt"))
-
-
-def _parse_tool_args(item: ToolCallItem) -> object:
-    """Parse a tool call's full (or preview) JSON arguments, returning None on failure."""
-    raw_args = item.args_full or item.args_preview
-    if not raw_args:
-        return None
-    try:
-        return json.loads(raw_args)
-    except TypeError, ValueError:
-        return None
-
-
-def _format_tool_detail(item: ToolCallItem) -> Text:
-    """Format expanded tool-call body content without repeating the header line."""
-    detail = Text()
-    parsed = _parse_tool_args(item)
-    result_style = style("result.error") if item.status == "error" else style("result")
-
-    if item.name == "bash":
-        result = item.result.rstrip("\n")
-        if result:
-            detail.append(result, style=result_style)
-        return detail
-
-    if (
-        item.name == "file_edit"
-        and isinstance(parsed, dict)
-        and isinstance(parsed.get("old_string"), str)
-        and isinstance(parsed.get("new_string"), str)
-    ):
-        path = str(parsed.get("file_path") or "file")
-        diff_text = render_diff(parsed["old_string"], parsed["new_string"], path, markup=False)
-        detail.append("diff ", style=style("detail.diff.label"))
-        detail.append(f"{path}\n", style=style("detail.path"))
-        for line in diff_text.splitlines():
-            detail.append(line + "\n", style=diff_line_style(line))
-    elif isinstance(parsed, dict) and parsed:
-        _append_dict_args(detail, parsed)
-    else:
-        detail.append("args: ", style=style("detail.args.label"))
-        detail.append(
-            item.args_full or item.args_preview or "(none)",
-            style=style("detail.args.empty"),
-        )
-
-    if item.result:
-        if len(detail):
-            if not detail.plain.endswith("\n"):
-                detail.append("\n")
-            detail.append("\n")
-        detail.append(item.result.rstrip("\n"), style=result_style)
-    return detail
+        self.update(style_exploration_label(self.read_count, self.failed_count))
 
 
 class ToolCallBlock(_StyledTitleCollapsible):
@@ -386,7 +260,7 @@ class ToolCallBlock(_StyledTitleCollapsible):
     def __init__(self, item: ToolCallItem) -> None:
         title = format_tool_call(item.name, item.args_preview, item.status, item.args_full)
         self._styled_label = _style_tool_label(title, item.status)
-        detail = _format_tool_detail(item)
+        detail = format_tool_detail(item)
         classes = f"tool {item.status}"
         if not detail.plain.strip():
             classes += " empty-body"
@@ -405,18 +279,12 @@ class StepBlock(_StyledTitleCollapsible):
     """Collapsible group of consecutive thinking and tool-call blocks between prose chunks."""
 
     def __init__(self, first: ThinkingItem | ToolCallItem | None = None) -> None:
-        self.command_count = 0
-        self.edit_count = 0
-        self.thinking_count = 0
-        self.read_count = 0
-        self.tool_count = 0
-        self._has_error = False
-        self._has_warn = False
+        self.metrics = StepMetrics()
         self.step_widgets: list[ThinkingBlock | ToolCallBlock | ExplorationBlock] = []
         self._contents_container: Collapsible.Contents | None = None
-        self._styled_label = _style_step_label()
+        self._styled_label = Content(self.metrics.title())
         super().__init__(
-            title=format_step_title(),
+            title=self.metrics.title(),
             collapsed=True,
             collapsed_symbol="󰅂",
             expanded_symbol="󰅀",
@@ -436,34 +304,26 @@ class StepBlock(_StyledTitleCollapsible):
 
     def _refresh_step_header(self) -> None:
         """Sync the summary title and multi-toned label with the category counts."""
-        counts = {
-            "commands": self.command_count,
-            "edits": self.edit_count,
-            "thoughts": self.thinking_count,
-            "reads": self.read_count,
-            "tools": self.tool_count,
-        }
-        self._styled_label = _style_step_label(
-            **counts,
-            has_error=self._has_error,
-            has_warn=self._has_warn,
-        )
-        self.title = format_step_title(**counts)
+        self._styled_label = Content(self.metrics.title())
+        self.title = self.metrics.title()
+
+    def toggle_fold(self) -> None:
+        """Toggle this step and all nested item blocks together."""
+        new_collapsed = not self.collapsed
+        self.collapsed = new_collapsed
+        for sub in self.step_widgets:
+            if isinstance(sub, Collapsible):
+                sub.collapsed = new_collapsed
 
     def append_step_item(
         self, item: ThinkingItem | ToolCallItem
     ) -> ThinkingBlock | ToolCallBlock | ExplorationBlock:
         """Mount a thinking/tool item inside this step group and update counts."""
+        category = self.metrics.record(item)
         widget: ThinkingBlock | ToolCallBlock | ExplorationBlock
         if isinstance(item, ThinkingItem):
             widget = ThinkingBlock(item)
-            self.thinking_count += 1
-        elif item.name in _READ_TOOLS:
-            self.read_count += 1
-            if item.status == "error":
-                self._has_error = True
-            elif item.status in ("declined", "skipped"):
-                self._has_warn = True
+        elif category == "read":
             if self.step_widgets and isinstance(self.step_widgets[-1], ExplorationBlock):
                 existing = self.step_widgets[-1]
                 existing.add(item)
@@ -472,16 +332,6 @@ class StepBlock(_StyledTitleCollapsible):
             widget = ExplorationBlock(item)
         else:
             widget = ToolCallBlock(item)
-            if item.name in _COMMAND_TOOLS:
-                self.command_count += 1
-            elif item.name in _EDIT_TOOLS:
-                self.edit_count += 1
-            else:
-                self.tool_count += 1
-            if item.status == "error":
-                self._has_error = True
-            elif item.status in ("declined", "skipped"):
-                self._has_warn = True
         self.step_widgets.append(widget)
         self._refresh_step_header()
         if self._contents_container is not None and self._contents_container.is_attached:

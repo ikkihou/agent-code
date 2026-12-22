@@ -92,6 +92,24 @@ def _resolved_imports(path: Path) -> set[str]:
     return imports
 
 
+def _resolved_imported_symbols(path: Path) -> set[str]:
+    """Return absolute ``module.symbol`` names for every ``from ... import ...``."""
+    package = _package_name(path).split(".")
+    symbols: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        module = node.module or ""
+        if node.level:
+            keep = len(package) - (node.level - 1)
+            base = package[:keep]
+            module = ".".join([*base, module]) if module else ".".join(base)
+        for alias in node.names:
+            if alias.name != "*":
+                symbols.add(f"{module}.{alias.name}" if module else alias.name)
+    return symbols
+
+
 # ---- Python toolchain -------------------------------------------------------
 
 
@@ -307,8 +325,7 @@ def test_layer_dependency_direction() -> None:
                 if imported.startswith(f"agent_code.{package}"):
                     continue  # intra-package imports are fine
                 assert any(
-                    imported == prefix or imported.startswith(prefix + ".")
-                    for prefix in allowed
+                    imported == prefix or imported.startswith(prefix + ".") for prefix in allowed
                 ), f"{module} must not import {imported}"
 
 
@@ -323,9 +340,7 @@ def test_presentation_layer_stays_frontend_neutral() -> None:
     """The shared rendering toolkit must not import Textual or coding-agent code."""
     for path in _python_files(PACKAGE_ROOT / "presentation"):
         imports = _resolved_imports(path)
-        assert not any(
-            name == "textual" or name.startswith("textual.") for name in imports
-        ), path
+        assert not any(name == "textual" or name.startswith("textual.") for name in imports), path
         for name in imports:
             if not name.startswith("agent_code."):
                 continue
@@ -343,8 +358,7 @@ def test_console_path_never_imports_the_ui() -> None:
         imports = _resolved_imports(PACKAGE_ROOT / name)
         assert not any(module.startswith("textual") for module in imports), name
         assert not any(
-            module.startswith("agent_code.coding_agent.modes.interactive")
-            for module in imports
+            module.startswith("agent_code.coding_agent.modes.interactive") for module in imports
         ), name
 
 
@@ -352,12 +366,12 @@ def test_coding_agent_core_is_textual_free() -> None:
     """Headless product code never imports the interactive toolkit or mode package."""
     for path in _python_files(PACKAGE_ROOT / "coding_agent" / "core"):
         imports = _resolved_imports(path)
-        assert not any(
-            name == "textual" or name.startswith("textual.") for name in imports
-        ), path.relative_to(REPO_ROOT)
-        assert not any(
-            name.startswith("agent_code.coding_agent.modes") for name in imports
-        ), path.relative_to(REPO_ROOT)
+        assert not any(name == "textual" or name.startswith("textual.") for name in imports), (
+            path.relative_to(REPO_ROOT)
+        )
+        assert not any(name.startswith("agent_code.coding_agent.modes") for name in imports), (
+            path.relative_to(REPO_ROOT)
+        )
 
 
 def test_ui_theme_is_only_imported_from_ui() -> None:
@@ -367,9 +381,7 @@ def test_ui_theme_is_only_imported_from_ui() -> None:
         if "modes" in rel and "interactive" in rel:
             continue
         imports = _resolved_imports(path)
-        if any(
-            module == "agent_code.coding_agent.modes.interactive.theme" for module in imports
-        ):
+        if any(module == "agent_code.coding_agent.modes.interactive.theme" for module in imports):
             offenders.append(str(path.relative_to(REPO_ROOT)))
     assert offenders == []
 
@@ -437,15 +449,158 @@ def test_ui_is_split_into_subpackages() -> None:
     assert entries == {
         "__init__.py",
         "app.py",
+        "layout.py",
         "mode.py",
+        "modes.py",
+        "prompts.py",
         "selection.py",
+        "terminal.py",
         "theme.py",
         "chrome",
         "input",
         "modals",
+        "presenters",
         "styles",
         "transcript",
     }
+
+
+def test_interactive_view_packages_never_touch_core_state_or_other_views() -> None:
+    """Views consume pure view-models and never couple to sibling view packages."""
+    interactive = PACKAGE_ROOT / "coding_agent" / "modes" / "interactive"
+    view_packages = ("chrome", "input", "modals", "transcript")
+    internal_prefix = "agent_code.coding_agent.modes.interactive."
+    for package in view_packages:
+        for path in _python_files(interactive / package):
+            imports = _resolved_imports(path)
+            symbols = _resolved_imported_symbols(path)
+            for name in imports | symbols:
+                assert not (
+                    name == "agent_code.coding_agent.core.state"
+                    or name.startswith("agent_code.coding_agent.core.state.")
+                ), (path, name)
+            for imported in imports | symbols:
+                if not imported.startswith(internal_prefix):
+                    continue
+                target = imported[len(internal_prefix) :].split(".", 1)[0]
+                if target in view_packages or target == "presenters":
+                    assert target == package, (path, imported)
+
+
+def test_live_area_has_a_single_ui_owner() -> None:
+    """Only SessionPresenter may write LiveArea fields inside the interactive package."""
+    interactive = PACKAGE_ROOT / "coding_agent" / "modes" / "interactive"
+    allowed = interactive / "presenters" / "session_presenter.py"
+    live_fields = {
+        "pending_preview",
+        "turn_active",
+        "queued_prompts",
+        "steering_prompts",
+        "spinner_frame",
+        "stream_pending",
+        "open_paragraph",
+        "turn_started_at",
+        "active_tool",
+        "turn_active_started_at",
+        "_in_code_fence",
+    }
+    offenders: list[str] = []
+    for path in _python_files(interactive):
+        if path == allowed:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                targets = list(node.targets)
+            elif isinstance(node, ast.AnnAssign | ast.AugAssign):
+                targets = [node.target]
+            line = getattr(node, "lineno", "?")
+            for target in targets:
+                if isinstance(target, ast.Attribute) and target.attr in live_fields:
+                    offenders.append(f"{path}:{line} writes .{target.attr}")
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in live_fields
+            ):
+                offenders.append(f"{path}:{line} setattr(.{node.args[1].value})")
+    assert offenders == []
+    presenter_tree = ast.parse(allowed.read_text(encoding="utf-8"))
+    live_property = next(
+        node
+        for node in ast.walk(presenter_tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "live"
+    )
+    returns = [node for node in live_property.body if isinstance(node, ast.Return)]
+    assert len(returns) == 1 and isinstance(returns[0].value, ast.Call)
+    assert isinstance(returns[0].value.func, ast.Attribute)
+    assert returns[0].value.func.attr == "live_snapshot"
+
+
+def test_transcript_formatting_is_widget_free() -> None:
+    interactive = PACKAGE_ROOT / "coding_agent" / "modes" / "interactive"
+    path = interactive / "transcript" / "formatting.py"
+    imports = _resolved_imports(path)
+    symbols = _resolved_imported_symbols(path)
+    assert not any(name == "textual" or name.startswith("textual.") for name in imports)
+    assert not any(
+        name == "agent_code.coding_agent.core.state"
+        or name.startswith("agent_code.coding_agent.core.state.")
+        for name in imports | symbols
+    )
+
+
+def test_prompt_input_has_no_hidden_app_contract() -> None:
+    """PromptInput talks to injected router/handlers, never by probing App method names."""
+    source = (
+        PACKAGE_ROOT / "coding_agent" / "modes" / "interactive" / "input" / "prompt.py"
+    ).read_text(encoding="utf-8")
+    assert "getattr(self.app" not in source
+    assert "action_steer_queued" not in source
+    assert "set_terminal_cursor" not in source
+
+
+def test_interactive_pure_modules_stay_textual_free() -> None:
+    interactive = PACKAGE_ROOT / "coding_agent" / "modes" / "interactive"
+    for relative in (
+        "prompts.py",
+        "modes.py",
+        "layout.py",
+        "transcript/formatting.py",
+    ):
+        imports = _resolved_imports(interactive / relative)
+        assert not any(name == "textual" or name.startswith("textual.") for name in imports), (
+            relative
+        )
+
+
+def test_chrome_status_is_io_free_and_terminal_escape_codes_are_isolated() -> None:
+    interactive = PACKAGE_ROOT / "coding_agent" / "modes" / "interactive"
+    status_imports = _resolved_imports(interactive / "chrome" / "status.py")
+    assert "subprocess" not in status_imports
+    assert "asyncio" not in status_imports
+    for path in _python_files(interactive):
+        if path.name == "terminal.py":
+            continue
+        source = path.read_text(encoding="utf-8")
+        assert "\\x1b[?25" not in source, path
+        assert '["pbcopy"]' not in source, path
+
+
+def test_permission_mode_descriptors_cover_core_modes() -> None:
+    from agent_code.coding_agent.core.state import PERMISSION_MODES
+    from agent_code.coding_agent.modes.interactive.modes import permission_mode_view
+
+    for mode in PERMISSION_MODES:
+        view = permission_mode_view(mode)
+        assert view.value == mode
+        assert view.label
+        assert view.status_token
+        assert view.prompt_class
 
 
 def test_three_layer_ui_session_loop_decoupling() -> None:
@@ -473,12 +628,13 @@ def test_three_layer_ui_session_loop_decoupling() -> None:
         "coding_agent/core/session_manager.py",
     ):
         imports = _resolved_imports(PACKAGE_ROOT / filename)
-        assert not any(
-            name == "textual" or name.startswith("textual.") for name in imports
-        ), filename
+        assert not any(name == "textual" or name.startswith("textual.") for name in imports), (
+            filename
+        )
         assert not any(
             name == "agent_code.coding_agent.modes"
-            or name.startswith("agent_code.coding_agent.modes.") for name in imports
+            or name.startswith("agent_code.coding_agent.modes.")
+            for name in imports
         ), filename
 
     # 3. Product Agent composes the generic engine and never imports the session/UI layers.
@@ -488,8 +644,8 @@ def test_three_layer_ui_session_loop_decoupling() -> None:
     assert "agent_code.agent" in agent_imports
     assert "agent_code.coding_agent.core.agent_session" not in agent_imports
     assert not any(
-        name == "agent_code.coding_agent.modes"
-        or name.startswith("agent_code.coding_agent.modes.") for name in agent_imports
+        name == "agent_code.coding_agent.modes" or name.startswith("agent_code.coding_agent.modes.")
+        for name in agent_imports
     )
 
 
@@ -576,6 +732,7 @@ def test_model_provider_stream_is_async() -> None:
     Every ``complete_stream`` implementation must be an ``async def`` generator that
     yields ``ModelStreamEvent``; the agent loop consumes it with ``async for``.
     """
+
     def _iter_annotation(node: ast.expr | None) -> bool:
         if isinstance(node, ast.Subscript):
             node = node.value
@@ -767,9 +924,9 @@ def test_event_unions_have_explicit_handlers() -> None:
 
 def test_tool_pipeline_uses_metadata_instead_of_tool_name_branches() -> None:
     """Tool execution pipeline dispatches via tool policy metadata, not ``if call.name == ...``."""
-    source = (
-        PACKAGE_ROOT / "coding_agent" / "core" / "tools" / "execution.py"
-    ).read_text(encoding="utf-8")
+    source = (PACKAGE_ROOT / "coding_agent" / "core" / "tools" / "execution.py").read_text(
+        encoding="utf-8"
+    )
     assert "call.name ==" not in source
     assert "call.name in" not in source
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from rich.text import Text
@@ -40,6 +41,9 @@ class CompletionController:
         self._prompt = prompt
         self.suggestions: list[Suggestion] = []
         self.replace_len = 0
+        self._context_line: str | None = None
+        self._refresh_generation = 0
+        self._refresh_task: asyncio.Task[None] | None = None
 
     @property
     def is_open(self) -> bool:
@@ -57,18 +61,69 @@ class CompletionController:
         col = min(max(col, 0), len(line))
         return line[:col]
 
+    def _invalidate_pending(self) -> None:
+        """Cancel an in-flight async refresh and bump its generation."""
+        self._refresh_generation += 1
+        task = self._refresh_task
+        self._refresh_task = None
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current:
+            task.cancel()
+
     def refresh(self) -> None:
-        """Recompute suggestions for the cursor line and update the OptionList menu."""
+        """Compute suggestions synchronously for the cursor line and update the menu."""
+        self._invalidate_pending()
         line = self.text_before_cursor()
         suggestions, replace_len = self.source.suggestions(line)
+        self._apply_suggestions(line, suggestions, replace_len)
+
+    def request_refresh(self) -> None:
+        """Refresh suggestions, discarding stale state and offloading I/O work."""
+        line = self.text_before_cursor()
+        self._invalidate_pending()
+        if not self.source.requires_thread(line):
+            suggestions, replace_len = self.source.suggestions(line)
+            self._apply_suggestions(line, suggestions, replace_len)
+            return
+        self._close_menu()
+        generation = self._refresh_generation
+        self._refresh_task = asyncio.create_task(self._refresh_async(line, generation))
+
+    async def _refresh_async(self, line: str, generation: int) -> None:
+        try:
+            suggestions, replace_len = await self.source.suggestions_async(line)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if generation == self._refresh_generation:
+                self._close_menu()
+            return
+        finally:
+            if self._refresh_task is asyncio.current_task():
+                self._refresh_task = None
+        if generation != self._refresh_generation or self.text_before_cursor() != line:
+            return
+        self._apply_suggestions(line, suggestions, replace_len)
+
+    def _apply_suggestions(
+        self,
+        line: str,
+        suggestions: list[Suggestion],
+        replace_len: int,
+    ) -> None:
+        if not suggestions or any(s.insert == line for s in suggestions):
+            self._close_menu()
+            return
         self.suggestions = suggestions
         self.replace_len = replace_len
-        if not suggestions or any(s.insert == line for s in suggestions):
-            self.hide()
-            return
-
-        pad_width = max((len(s.insert) for s in suggestions), default=0)
+        self._context_line = line
         self._menu.clear_options()
+        pad_width = max((len(s.insert) for s in suggestions), default=0)
         self._menu.add_options(
             [
                 Option(format_suggestion_option(s, pad_width), id=str(i))
@@ -78,14 +133,29 @@ class CompletionController:
         self._menu.highlighted = 0
         self._menu.display = True
 
-    def hide(self) -> None:
-        """Hide the completion menu and clear active suggestions."""
+    def _close_menu(self) -> None:
         self._menu.display = False
         self.suggestions = []
         self.replace_len = 0
+        self._context_line = None
+
+    def _is_fresh(self) -> bool:
+        return self._context_line is not None and self.text_before_cursor() == self._context_line
+
+    def hide(self) -> None:
+        """Hide the completion menu and invalidate any in-flight async refresh."""
+        self._invalidate_pending()
+        self._close_menu()
+
+    def close(self) -> None:
+        """Cancel background refresh work when the app shuts down."""
+        self.hide()
 
     def accept(self) -> None:
         """Insert the currently highlighted suggestion into the prompt and close the menu."""
+        if not self._is_fresh():
+            self._close_menu()
+            return
         index = self._menu.highlighted
         if index is not None and 0 <= index < len(self.suggestions):
             self._apply(self.suggestions[index])
@@ -109,6 +179,9 @@ class CompletionController:
         """Handle navigation and acceptance keys while the completion menu is open."""
         if not self.is_open:
             return False
+        if not self._is_fresh():
+            self.hide()
+            return key == "escape"
         if key == "escape":
             self.hide()
             return True

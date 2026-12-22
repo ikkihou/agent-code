@@ -21,12 +21,16 @@ from textual.widgets import Collapsible, OptionList, Static
 from agent_code.coding_agent import AgentSession, RuntimeState, SlashContext, default_slash_registry
 from agent_code.coding_agent.modes.interactive.app import AgentApp
 from agent_code.coding_agent.modes.interactive.chrome.status import (
+    ContextView,
+    StatusInfoView,
+    StatusView,
     render_status,
     render_status_info,
 )
 from agent_code.coding_agent.modes.interactive.input.completer import CompletionSource
 from agent_code.coding_agent.modes.interactive.input.prompt import PromptInput
-from agent_code.coding_agent.modes.interactive.transcript.block_log import BLOCK_GUTTER, BlockLog
+from agent_code.coding_agent.modes.interactive.layout import BLOCK_GUTTER
+from agent_code.coding_agent.modes.interactive.transcript.block_log import BlockLog
 from agent_code.coding_agent.modes.interactive.transcript.blocks import (
     ExplorationBlock,
     StepBlock,
@@ -34,6 +38,7 @@ from agent_code.coding_agent.modes.interactive.transcript.blocks import (
     ThinkingBlock,
     ToolCallBlock,
 )
+from agent_code.coding_agent.modes.interactive.transcript.presenter import TranscriptView
 from agent_code.presentation import (
     OutputChunk,
     TextDelta,
@@ -73,12 +78,13 @@ def test_chunk_to_text_plain_passthrough() -> None:
 
 
 def test_render_status_shows_mode_model_and_context() -> None:
-    state = RuntimeState(permission_mode="plan", model="mock", provider="mock")
-    info = render_status_info(state).plain
+    info_view = StatusInfoView(permission_mode="plan", model="mock", provider="mock")
+    info = render_status_info(info_view).plain
     assert "plan" in info
     assert "mock" in info
-    status = render_status(state, cwd=Path("/tmp/project")).plain
-    assert "/tmp/project" in status
+    cwd = Path("/tmp/project")
+    status = render_status(StatusView(info=info_view, cwd=cwd)).plain
+    assert str(cwd) in status
 
 
 # ---- completion ------------------------------------------------------------
@@ -191,6 +197,12 @@ def _log_text(app: AgentApp) -> str:
     return app.query_one(BlockLog).plain_text()
 
 
+def _transcript(app: AgentApp) -> TranscriptView:
+    view = app.session_presenter.transcript_view
+    assert view is not None
+    return view
+
+
 def test_app_opens_slash_completion_menu(tmp_path: Path) -> None:
     """Typing a slash prefix shows the completion menu; Tab accepts the suggestion.
 
@@ -207,12 +219,12 @@ def test_app_opens_slash_completion_menu(tmp_path: Path) -> None:
             await pilot.pause()
             completion = app.query_one("#completion", OptionList)
             assert completion.display is True
-            assert app._completion_ctrl is not None
-            assert app._completion_ctrl.suggestions[0].insert == "/help"
+            assert app.completion_controller is not None
+            assert app.completion_controller.suggestions[0].insert == "/help"
 
             await pilot.press("tab")
             await pilot.pause()
-            assert app._prompt.text == "/help"
+            assert app.prompt_input.text == "/help"
             assert completion.display is False
 
     asyncio.run(run())
@@ -232,7 +244,7 @@ def test_app_accepts_completion_with_enter(tmp_path: Path) -> None:
 
             await pilot.press("enter")
             await pilot.pause()
-            assert app._prompt.text == "/help"
+            assert app.prompt_input.text == "/help"
 
     asyncio.run(run())
 
@@ -273,14 +285,14 @@ def test_app_tab_accepts_slash_completion_and_closes_menu(tmp_path: Path) -> Non
             await pilot.pause()
             await pilot.press("/")
             await pilot.pause()
-            menu = app.query_one(OptionList)
+            menu = app.query_one("#completion", OptionList)
             assert menu.display is True
-            assert app._completion_ctrl is not None
-            expected = app._completion_ctrl.suggestions[0].insert
+            assert app.completion_controller is not None
+            expected = app.completion_controller.suggestions[0].insert
 
             await pilot.press("tab")
             await pilot.pause()
-            assert app._prompt.text == expected
+            assert app.prompt_input.text == expected
             assert menu.display is False
 
     asyncio.run(run())
@@ -388,7 +400,7 @@ def test_app_replays_history_at_the_log_width(tmp_path: Path) -> None:
 def test_committed_blocks_keep_a_two_cell_gutter(tmp_path: Path) -> None:
     """Every block type is inset on both sides by the log gutter.
 
-    The CSS margin and ``BlockLog.BLOCK_GUTTER`` (subtracted before wrapping) must
+    The CSS margin and ``interactive.layout.BLOCK_GUTTER`` (subtracted before wrapping) must
     agree, otherwise prose wraps at a column wider than the block.
     """
 
@@ -492,8 +504,7 @@ def test_block_log_selects_text(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            log = app.query_one(BlockLog)
-            log.append_chunk(OutputChunk("hello world\nsecond line\n"))
+            _transcript(app).append_chunk(OutputChunk("hello world\nsecond line\n"))
             await pilot.pause()
             block = app.query_one(TextBlock)
 
@@ -510,8 +521,7 @@ def test_block_log_selects_across_lines(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            log = app.query_one(BlockLog)
-            log.append_chunk(OutputChunk("hello world\nsecond line\n"))
+            _transcript(app).append_chunk(OutputChunk("hello world\nsecond line\n"))
             await pilot.pause()
             block = app.query_one(TextBlock)
 
@@ -530,12 +540,11 @@ def test_block_selection_handles_wrapped_lines(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(30, 20)) as pilot:
             await pilot.pause()
-            log = app.query_one(BlockLog)
             paragraph = (
                 "当前分支 master（与 origin/master 同步），工作区有 9 个已修改文件 "
                 "+ 1 个未跟踪目录，未暂存。\n"
             )
-            log.append_chunk(OutputChunk(paragraph))
+            _transcript(app).append_chunk(OutputChunk(paragraph))
             await pilot.pause()
             block = app.query_one(TextBlock)
             assert block.size.height >= 3  # the paragraph wrapped onto multiple rows
@@ -570,8 +579,7 @@ def test_text_block_reports_selection_text(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            log = app.query_one(BlockLog)
-            log.append_chunk(OutputChunk("hello world\nsecond line\n"))
+            _transcript(app).append_chunk(OutputChunk("hello world\nsecond line\n"))
             await pilot.pause()
             block = app.query_one(TextBlock)
 
@@ -600,8 +608,7 @@ def test_ctrl_c_copies_the_selection_instead_of_quitting(tmp_path: Path) -> None
         app = _make_app(tmp_path)
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            log = app.query_one(BlockLog)
-            log.append_chunk(OutputChunk("hello world\nsecond line\n"))
+            _transcript(app).append_chunk(OutputChunk("hello world\nsecond line\n"))
             await pilot.pause()
             block = app.query_one(TextBlock)
             app.screen.selections = {block: Selection.from_offsets(Offset(0, 0), Offset(5, 0))}
@@ -623,9 +630,8 @@ def test_step_block_title_is_selectable(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            log = app.query_one(BlockLog)
-            log.append_step(ThinkingItem("pondered"))
-            log.append_chunk(OutputChunk("after step\n"))
+            _transcript(app).append_step(ThinkingItem("pondered"))
+            _transcript(app).append_chunk(OutputChunk("after step\n"))
             await pilot.pause()
             step = app.query_one(StepBlock)
             title = step._title
@@ -662,7 +668,7 @@ def test_drag_selection_auto_scroll_down_keeps_range_valid(tmp_path: Path) -> No
             log = app.query_one(BlockLog)
             lines = [f"line {index} alpha beta gamma" for index in range(6)]
             for line in lines:
-                log.append_chunk(OutputChunk(line + "\n"))
+                _transcript(app).append_chunk(OutputChunk(line + "\n"))
             await pilot.pause()
             await pilot.pause()
             blocks = list(log.query(TextBlock))
@@ -700,7 +706,7 @@ def test_drag_selection_auto_scroll_up_keeps_anchor(tmp_path: Path) -> None:
             log = app.query_one(BlockLog)
             lines = [f"line {index} alpha beta gamma" for index in range(6)]
             for line in lines:
-                log.append_chunk(OutputChunk(line + "\n"))
+                _transcript(app).append_chunk(OutputChunk(line + "\n"))
             await pilot.pause()
             await pilot.pause()
             blocks = list(log.query(TextBlock))
@@ -738,9 +744,11 @@ def test_app_renders_thinking_and_tool_blocks_expanded_inside_step(tmp_path: Pat
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._commit_item(ThinkingItem("pondering the answer"))
-            app._commit_item(OutputChunk("the answer\n"))
-            app._commit_item(ToolCallItem(name="bash", args_preview="{}", status="ok"))
+            app.session_presenter.commit_item(ThinkingItem("pondering the answer"))
+            app.session_presenter.commit_item(OutputChunk("the answer\n"))
+            app.session_presenter.commit_item(
+                ToolCallItem(name="bash", args_preview="{}", status="ok")
+            )
             await pilot.pause()
 
             thinking = app.query_one(ThinkingBlock)
@@ -764,7 +772,7 @@ def test_thinking_block_shows_duration_in_title(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._commit_item(ThinkingItem("pondering", duration=2.3))
+            app.session_presenter.commit_item(ThinkingItem("pondering", duration=2.3))
             await pilot.pause()
             assert app.query_one(ThinkingBlock).title == "Thought: 2.3s"
 
@@ -776,7 +784,7 @@ def test_thinking_title_uses_milliseconds_under_a_second(tmp_path: Path) -> None
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._commit_item(ThinkingItem("pondering", duration=0.184))
+            app.session_presenter.commit_item(ThinkingItem("pondering", duration=0.184))
             await pilot.pause()
             assert app.query_one(ThinkingBlock).title == "Thought: 184ms"
 
@@ -788,7 +796,7 @@ def test_tool_title_summarizes_the_command_argument(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._commit_item(
+            app.session_presenter.commit_item(
                 ToolCallItem(
                     name="bash",
                     args_preview='{"command": "rg -n foo src"}',
@@ -805,14 +813,14 @@ def test_tool_title_summarizes_the_command_argument(tmp_path: Path) -> None:
 
 
 def test_footer_aligns_context_usage_on_the_right() -> None:
-    from agent_code.coding_agent import ContextBudget
-
-    state = RuntimeState(permission_mode="default", model="mock", provider="anthropic")
-    budget = ContextBudget(100_000)
-    budget.reset(42_000)
-    state.context_budget = budget
-    plain = render_status(state, cwd=Path("/tmp/project"), width=80).plain
-    assert plain.startswith("/tmp/project")
+    cwd = Path("/tmp/project")
+    view = StatusView(
+        info=StatusInfoView(permission_mode="default", model="mock", provider="anthropic"),
+        cwd=cwd,
+        context=ContextView(estimated_tokens=42_000, usage_ratio=0.42),
+    )
+    plain = render_status(view, width=80).plain
+    assert plain.startswith(str(cwd))
     assert plain.endswith("42.0K (42%)")
     assert len(plain) == 80
 
@@ -853,8 +861,10 @@ def test_step_block_expands_into_thought_command_and_explored_rows(tmp_path: Pat
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 34)) as pilot:
             await pilot.pause()
-            app._commit_item(ThinkingItem("inspect status\nsecond line", duration=1.6))
-            app._commit_item(
+            app.session_presenter.commit_item(
+                ThinkingItem("inspect status\nsecond line", duration=1.6)
+            )
+            app.session_presenter.commit_item(
                 ToolCallItem(
                     name="bash",
                     args_preview='{"command": "git status --short"}',
@@ -864,7 +874,7 @@ def test_step_block_expands_into_thought_command_and_explored_rows(tmp_path: Pat
                 )
             )
             for path in ("a.py", "b.py"):
-                app._commit_item(
+                app.session_presenter.commit_item(
                     ToolCallItem(
                         name="read_file",
                         args_preview=f'{{"path": "{path}"}}',
@@ -911,7 +921,7 @@ def test_step_block_header_is_a_padded_strip_and_items_have_rails(tmp_path: Path
         app = _make_app(tmp_path)
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            app._commit_item(ThinkingItem("pondered"))
+            app.session_presenter.commit_item(ThinkingItem("pondered"))
             await pilot.pause()
             step = app.query_one(StepBlock)
             title = step._title
@@ -948,7 +958,7 @@ def test_thinking_block_is_borderless_and_transparent(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._commit_item(ThinkingItem("pondering", duration=1.0))
+            app.session_presenter.commit_item(ThinkingItem("pondering", duration=1.0))
             await pilot.pause()
             block = app.query_one(ThinkingBlock)
             assert block.styles.border_top[0] == ""
@@ -965,11 +975,11 @@ def test_block_log_puts_one_blank_row_between_blocks(tmp_path: Path) -> None:
         async with app.run_test(size=(80, 30)) as pilot:
             await pilot.pause()
             log = app.query_one(BlockLog)
-            log.append_chunk(OutputChunk("one\n"))
-            log.append_step(ThinkingItem("ponder"))
-            log.append_step(ToolCallItem(name="bash", args_preview="{}", status="ok"))
-            log.append_chunk(OutputChunk("two\n"))
-            log.append_chunk(render_user_prompt("hello"))
+            _transcript(app).append_chunk(OutputChunk("one\n"))
+            _transcript(app).append_step(ThinkingItem("ponder"))
+            _transcript(app).append_step(ToolCallItem(name="bash", args_preview="{}", status="ok"))
+            _transcript(app).append_chunk(OutputChunk("two\n"))
+            _transcript(app).append_chunk(render_user_prompt("hello"))
             await pilot.pause()
 
             blocks = list(log.children)
@@ -995,9 +1005,9 @@ def test_code_block_keeps_one_blank_row_between_prose(tmp_path: Path) -> None:
         async with app.run_test(size=(80, 30)) as pilot:
             await pilot.pause()
             log = app.query_one(BlockLog)
-            log.append_chunk(OutputChunk("Here:\n\n", format="markdown"))
-            log.append_chunk(OutputChunk("```py\nx = 1\n```\n\n", format="markdown"))
-            log.append_chunk(OutputChunk("Done.\n", format="markdown"))
+            _transcript(app).append_chunk(OutputChunk("Here:\n\n", format="markdown"))
+            _transcript(app).append_chunk(OutputChunk("```py\nx = 1\n```\n\n", format="markdown"))
+            _transcript(app).append_chunk(OutputChunk("Done.\n", format="markdown"))
             await pilot.pause()
 
             blocks = [child for child in log.children if isinstance(child, TextBlock)]
@@ -1036,7 +1046,7 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
             log = app.query_one(BlockLog)
 
             # First item immediately mounts a collapsed StepBlock.
-            app._commit_item(ThinkingItem("step 1 reasoning", duration=0.4))
+            app.session_presenter.commit_item(ThinkingItem("step 1 reasoning", duration=0.4))
             await pilot.pause()
             steps = list(log.query(StepBlock))
             assert len(steps) == 1
@@ -1045,18 +1055,18 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
 
             # Subsequent tool calls and thinking before any text dynamically update the
             # same StepBlock in place.
-            app._commit_item(
+            app.session_presenter.commit_item(
                 ToolCallItem(name="bash", args_preview='{"command": "ls"}', status="ok")
             )
             await pilot.pause()
             assert len(log.query(StepBlock)) == 1
             assert steps[0].title == "1 command, 1 thought"
 
-            app._commit_item(ThinkingItem("step 2 reasoning", duration=1.1))
-            app._commit_item(
+            app.session_presenter.commit_item(ThinkingItem("step 2 reasoning", duration=1.1))
+            app.session_presenter.commit_item(
                 ToolCallItem(name="read_file", args_preview='{"path": "a.py"}', status="ok")
             )
-            app._commit_item(
+            app.session_presenter.commit_item(
                 ToolCallItem(name="read_file", args_preview='{"path": "b.py"}', status="ok")
             )
             await pilot.pause()
@@ -1074,14 +1084,14 @@ def test_step_block_mounts_immediately_and_updates_counts_between_texts(
             assert exploration.read_count == 2
             assert str(exploration.render()) == "→ Explored: 2 reads"
             assert all(
-                w.collapsed is False
-                for w in steps[0].step_widgets
-                if isinstance(w, Collapsible)
+                w.collapsed is False for w in steps[0].step_widgets if isinstance(w, Collapsible)
             )
 
             # Text closes the current StepBlock; the next tool call after text opens a new one.
-            app._commit_item(OutputChunk("intermediate explanation\n\n", format="markdown"))
-            app._commit_item(
+            app.session_presenter.commit_item(
+                OutputChunk("intermediate explanation\n\n", format="markdown")
+            )
+            app.session_presenter.commit_item(
                 ToolCallItem(name="file_edit", args_preview='{"file_path": "a.py"}', status="ok")
             )
             await pilot.pause()
@@ -1108,7 +1118,7 @@ def test_block_log_caps_mounted_widgets(tmp_path: Path) -> None:
             log = app.query_one(BlockLog)
             log.MAX_BLOCKS = 3
             for index in range(6):
-                log.append_chunk(OutputChunk(f"line {index}\n"))
+                _transcript(app).append_chunk(OutputChunk(f"line {index}\n"))
             await pilot.pause()
             await pilot.pause()
             assert len(log.children) <= 3
@@ -1160,12 +1170,12 @@ def test_focusing_the_prompt_shows_the_hardware_cursor(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
-def test_set_terminal_cursor_is_a_no_op_when_headless(tmp_path: Path) -> None:
+def test_terminal_cursor_adapter_is_a_no_op_when_headless(tmp_path: Path) -> None:
     async def run() -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            app.set_terminal_cursor(True)  # headless driver: must not raise
+            app.terminal.set_cursor_visible(True)  # headless driver: must not raise
 
     asyncio.run(run())
 
@@ -1238,9 +1248,7 @@ def test_prompt_input_placeholders_windows_cr_paste(tmp_path: Path) -> None:
             await pilot.pause()
 
             assert prompt.text == "[Pasted text #1 +40 lines]"
-            assert app._paste_cache.expand(prompt.text) == "\n".join(
-                f"line {i}" for i in range(40)
-            )
+            assert app.paste_cache.expand(prompt.text) == "\n".join(f"line {i}" for i in range(40))
 
             prompt.load_text("")
             prompt.post_message(Paste("first\r\nsecond"))
@@ -1360,11 +1368,7 @@ def test_prompt_input_highlights_paste_tokens(tmp_path: Path) -> None:
             await pilot.pause()
 
             token_style = Style.parse(style("prompt.token"))
-            segments = [
-                segment
-                for segment in prompt._render_line(0)
-                if segment.text == token
-            ]
+            segments = [segment for segment in prompt._render_line(0) if segment.text == token]
             assert segments
             assert segments[0].style == token_style
 
@@ -1379,7 +1383,7 @@ def test_prompt_input_deletes_paste_tokens_atomically(tmp_path: Path) -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             prompt = app.query_one(PromptInput)
-            prompt.paste_cache = app._paste_cache
+            prompt.paste_cache = app.paste_cache
             token = prompt.paste_cache.register("\n".join(f"line {i}" for i in range(40)))
 
             prompt.load_text(token)
@@ -1438,7 +1442,7 @@ def test_block_log_pauses_auto_scroll_when_scrolled_up_and_resumes_at_bottom(
             await pilot.pause()
             log = app.query_one(BlockLog)
             for i in range(20):
-                log.append_chunk(OutputChunk(f"line {i}\n"))
+                _transcript(app).append_chunk(OutputChunk(f"line {i}\n"))
             await pilot.pause()
             await pilot.pause()
             assert log.max_scroll_y > 0
@@ -1451,7 +1455,7 @@ def test_block_log_pauses_auto_scroll_when_scrolled_up_and_resumes_at_bottom(
             assert log.scroll_offset.y == 0
 
             # New chunks arrive while scrolled up: the viewport must stay at y=0.
-            log.append_chunk(OutputChunk("new line while reading\n"))
+            _transcript(app).append_chunk(OutputChunk("new line while reading\n"))
             await pilot.pause()
             await pilot.pause()
             assert log.scroll_offset.y == 0
@@ -1460,7 +1464,7 @@ def test_block_log_pauses_auto_scroll_when_scrolled_up_and_resumes_at_bottom(
             log.scroll_end(animate=False)
             await pilot.pause()
             assert log._auto_scroll is True
-            log.append_chunk(OutputChunk("followed line\n"))
+            _transcript(app).append_chunk(OutputChunk("followed line\n"))
             await pilot.pause()
             await pilot.pause()
             assert log.is_vertical_scroll_end
@@ -1510,7 +1514,7 @@ def test_slash_permissions_command_updates_prompt_border(tmp_path: Path) -> None
             prompt = app.query_one(PromptInput)
             assert prompt.has_class("mode-default")
 
-            app._submit_text("/permissions plan")
+            app.submit_prompt("/permissions plan")
             await pilot.pause()
             assert app.agent_session.state.permission_mode == "plan"
             assert prompt.has_class("mode-plan")
@@ -1557,16 +1561,16 @@ def test_completion_menu_renders_meta_and_respects_cursor_location(tmp_path: Pat
             assert "show all available slash commands" in prompt_text
 
             # Multiline input with cursor on row 0: completion replaces on row 0 only.
-            app._prompt.load_text("check @read\nsecond line")
-            app._prompt.move_cursor((0, len("check @read")))
-            assert app._completion_ctrl is not None
-            app._completion_ctrl.refresh()
+            app.prompt_input.load_text("check @read\nsecond line")
+            app.prompt_input.move_cursor((0, len("check @read")))
+            assert app.completion_controller is not None
+            app.completion_controller.refresh()
             await pilot.pause()
             assert menu.display is True
 
             await pilot.press("tab")
             await pilot.pause()
-            assert app._prompt.text == "check readme.md\nsecond line"
+            assert app.prompt_input.text == "check readme.md\nsecond line"
 
     asyncio.run(run())
 
@@ -1580,9 +1584,11 @@ def test_pending_confirm_prompt_supports_single_key_y_n(
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            menu = app.query_one("#completion", OptionList)
+            menu = app.query_one("#prompt-menu", OptionList)
             task1 = asyncio.create_task(
-                app._ask({"type": "confirm", "message": "Run bash?", "default": False})
+                app.prompt_coordinator.ask(
+                    {"type": "confirm", "message": "Run bash?", "default": False}
+                )
             )
             await pilot.pause()
             assert menu.display is True
@@ -1591,13 +1597,15 @@ def test_pending_confirm_prompt_supports_single_key_y_n(
             await pilot.press("y")
             await pilot.pause()
             assert await task1 is True
-            assert app._approval_ctrl is not None and not app._approval_ctrl.is_active
+            assert app.prompt_modal is not None and not app.prompt_modal.is_active
             assert menu.display is False
-            assert app._prompt.text == ""
+            assert app.prompt_input.text == ""
             assert "Run bash? → yes" in _log_text(app)
 
             task2 = asyncio.create_task(
-                app._ask({"type": "confirm", "message": "Apply edit?", "default": False})
+                app.prompt_coordinator.ask(
+                    {"type": "confirm", "message": "Apply edit?", "default": False}
+                )
             )
             await pilot.pause()
 
@@ -1617,7 +1625,7 @@ def test_pending_choice_prompt_supports_arrow_navigation_and_enter(tmp_path: Pat
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             task = asyncio.create_task(
-                app._ask(
+                app.prompt_coordinator.ask(
                     {
                         "type": "choice",
                         "question": "Pick a target",
@@ -1627,9 +1635,9 @@ def test_pending_choice_prompt_supports_arrow_navigation_and_enter(tmp_path: Pat
                 )
             )
             await pilot.pause()
-            menu = app.query_one("#completion", OptionList)
+            menu = app.query_one("#prompt-menu", OptionList)
             assert menu.display is True
-            assert app._live.pending_preview == []
+            assert app.session_presenter.live.pending_preview == []
 
             await pilot.press("down")
             await pilot.press("enter")
@@ -1678,23 +1686,23 @@ def test_prompt_input_history_recall_and_draft_preservation(tmp_path: Path) -> N
 
             await pilot.press(*"draft text")
             await pilot.pause()
-            assert app._prompt.text == "draft text"
+            assert app.prompt_input.text == "draft text"
 
             await pilot.press("up")
             await pilot.pause()
-            assert app._prompt.text == "second prompt"
+            assert app.prompt_input.text == "second prompt"
 
             await pilot.press("up")
             await pilot.pause()
-            assert app._prompt.text == "first prompt"
+            assert app.prompt_input.text == "first prompt"
 
             await pilot.press("down")
             await pilot.pause()
-            assert app._prompt.text == "second prompt"
+            assert app.prompt_input.text == "second prompt"
 
             await pilot.press("down")
             await pilot.pause()
-            assert app._prompt.text == "draft text"
+            assert app.prompt_input.text == "draft text"
 
     asyncio.run(run())
 
@@ -1716,7 +1724,7 @@ def test_ctrl_o_toggles_latest_collapsible_block_and_formats_edit_diff(
                     "new_string": "x = 2\n",
                 }
             )
-            app._commit_item(
+            app.session_presenter.commit_item(
                 ToolCallItem(
                     name="file_edit",
                     args_preview=args_json,
@@ -1759,7 +1767,7 @@ def test_block_log_streams_open_paragraph_in_place_and_keeps_live_clean(
             live_panel = app.query_one(LivePanel)
 
             def feed(batch: list[WireEvent]) -> None:
-                app._handle_batch(batch)
+                app.apply_wire_batch(batch)
 
             # Stream an incomplete first paragraph: rendered in BlockLog immediately,
             # absent from LivePanel, and not yet written to the transcript sidecar.
@@ -1841,11 +1849,11 @@ def test_resume_command_direct_switches_and_hot_reloads_session(tmp_path: Path) 
         app.agent_session.state.context_budget = ContextBudget(100_000)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._commit_item(OutputChunk("old session text\n"))
+            app.session_presenter.commit_item(OutputChunk("old session text\n"))
             await pilot.pause()
             assert "old session text" in _log_text(app)
 
-            app._submit_text(f"/resume {target.session_id}")
+            app.submit_prompt(f"/resume {target.session_id}")
             await pilot.pause()
 
             text = _log_text(app)
@@ -1902,12 +1910,15 @@ def test_resume_command_opens_interactive_picker_and_switches_on_enter(
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            menu = app.query_one("#completion", OptionList)
+            menu = app.query_one("#prompt-menu", OptionList)
 
-            app._submit_text("/resume")
-            await pilot.pause()
+            app.submit_prompt("/resume")
+            for _ in range(100):
+                await pilot.pause(0.01)
+                if menu.display:
+                    break
             assert menu.display is True
-            assert app._approval_ctrl is not None and app._approval_ctrl.is_active
+            assert app.prompt_modal is not None and app.prompt_modal.is_active
 
             # Move down to the second session (`older`) and press Enter.
             await pilot.press("down")
@@ -1920,7 +1931,7 @@ def test_resume_command_opens_interactive_picker_and_switches_on_enter(
             assert f"Resumed session {older.session_id}" in _log_text(app)
 
             # `/context` reflects the newly resumed session ID.
-            app._submit_text("/context")
+            app.submit_prompt("/context")
             await pilot.pause()
             assert f"session: {older.session_id}" in _log_text(app)
 
@@ -1937,10 +1948,13 @@ def test_resume_picker_escape_cancels_without_switching(tmp_path: Path) -> None:
         app = _make_app(tmp_path)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            menu = app.query_one("#completion", OptionList)
+            menu = app.query_one("#prompt-menu", OptionList)
 
-            app._submit_text("/resume")
-            await pilot.pause()
+            app.submit_prompt("/resume")
+            for _ in range(100):
+                await pilot.pause(0.01)
+                if menu.display:
+                    break
             assert menu.display is True
 
             await pilot.press("escape")
@@ -1950,6 +1964,9 @@ def test_resume_picker_escape_cancels_without_switching(tmp_path: Path) -> None:
             assert "Resume cancelled." in _log_text(app)
 
     asyncio.run(run())
+    reloaded = Session.load_by_id(tmp_path, saved.session_id)
+    assert reloaded is not None
+    assert not any("Resume cancelled." in chunk.text for chunk in reloaded.transcript_chunks)
 
 
 def test_completion_suggests_session_ids_for_resume_argument(tmp_path: Path) -> None:
@@ -1983,15 +2000,15 @@ def test_ctrl_c_during_active_approval_prompt_aborts_turn_and_settles_default(
     async def run() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            menu = app.query_one("#completion", OptionList)
-            app._submit_text("do something")
+            menu = app.query_one("#prompt-menu", OptionList)
+            app.submit_prompt("do something")
 
             for _ in range(30):
                 await pilot.pause(0.02)
                 if menu.display:
                     break
             assert menu.display is True
-            assert app._approval_ctrl is not None and app._approval_ctrl.is_active
+            assert app.prompt_modal is not None and app.prompt_modal.is_active
             assert app.agent_session.busy
 
             await pilot.press("ctrl+c")
@@ -2001,7 +2018,7 @@ def test_ctrl_c_during_active_approval_prompt_aborts_turn_and_settles_default(
                     break
 
             assert not menu.display
-            assert not app._approval_ctrl.is_active
+            assert not app.prompt_modal.is_active
             assert not app.agent_session.busy
             assert turn_result == [(False, True)]
             assert app.is_running
@@ -2028,8 +2045,8 @@ def test_external_abort_event_settles_ask_and_dismisses_modal(
     async def run() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            menu = app.query_one("#completion", OptionList)
-            app._submit_text("ask me")
+            menu = app.query_one("#prompt-menu", OptionList)
+            app.submit_prompt("ask me")
 
             for _ in range(30):
                 await pilot.pause(0.02)
@@ -2044,7 +2061,7 @@ def test_external_abort_event_settles_ask_and_dismisses_modal(
                     break
 
             assert not menu.display
-            assert app._approval_ctrl is not None and not app._approval_ctrl.is_active
+            assert app.prompt_modal is not None and not app.prompt_modal.is_active
             assert not app.agent_session.busy
             assert turn_result == ["0"]
 
@@ -2071,8 +2088,8 @@ def test_mutating_slash_commands_blocked_while_turn_is_busy(tmp_path: Path) -> N
             await pilot.pause()
             app.agent_session.busy = True
             try:
-                app._submit_text("/undo code.py")
-                app._submit_text(f"/resume {other_session.session_id}")
+                app.submit_prompt("/undo code.py")
+                app.submit_prompt(f"/resume {other_session.session_id}")
                 await pilot.pause()
 
                 log_text = _log_text(app)
@@ -2163,9 +2180,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
                 step1_started.set()
                 await asyncio.to_thread(release_step1.wait, 5.0)
                 response = ModelResponse(
-                    tool_calls=[
-                        ToolCall(id="c1", name="glob", arguments={"pattern": "step1*"})
-                    ],
+                    tool_calls=[ToolCall(id="c1", name="glob", arguments={"pattern": "step1*"})],
                     assistant_content=[
                         {
                             "type": "tool_use",
@@ -2198,7 +2213,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
     async def run() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            app._submit_text("initial request")
+            app.submit_prompt("initial request")
 
             for _ in range(40):
                 await pilot.pause(0.02)
@@ -2208,7 +2223,7 @@ def test_end_to_end_steer_consumes_mid_turn_and_renders_prompt_in_order(tmp_path
             assert app.agent_session.busy
 
             # Submit while busy -> enters normal queue
-            app._submit_text("steer instruction")
+            app.submit_prompt("steer instruction")
             await pilot.pause()
             live = app.query_one(LivePanel)
             assert '⏳ queued: "steer instruction"' in str(live.content)
@@ -2244,9 +2259,9 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
     import json
 
     from agent_code.coding_agent.modes.interactive.theme import PALETTE
-    from agent_code.coding_agent.modes.interactive.transcript.blocks import _format_tool_detail
+    from agent_code.coding_agent.modes.interactive.transcript.formatting import format_tool_detail
 
-    bash_detail = _format_tool_detail(
+    bash_detail = format_tool_detail(
         ToolCallItem(
             name="bash",
             args_preview='{"command": "pytest -q"}',
@@ -2259,7 +2274,7 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
     bash_styles = [str(span.style) for span in bash_detail.spans]
     assert any(PALETTE.muted in s for s in bash_styles)
 
-    read_detail = _format_tool_detail(
+    read_detail = format_tool_detail(
         ToolCallItem(
             name="read_file",
             args_preview="",
@@ -2372,8 +2387,8 @@ def test_prompt_input_is_minimal_and_collapsible_spans_track_state(
             assert not prompt.border_title
             assert prompt.placeholder == ""
 
-            app._commit_item(ThinkingItem("deep thought", duration=0.45))
-            app._commit_item(
+            app.session_presenter.commit_item(ThinkingItem("deep thought", duration=0.45))
+            app.session_presenter.commit_item(
                 ToolCallItem(
                     name="bash",
                     args_preview='{"command": "ls"}',
@@ -2402,7 +2417,7 @@ def test_prompt_input_is_minimal_and_collapsible_spans_track_state(
 
 def test_should_coalesce_stream_render_keeps_short_paragraphs_live() -> None:
     """Short paragraphs re-render on every delta; long ones only every growth step."""
-    from agent_code.coding_agent.modes.interactive.transcript.block_log import (
+    from agent_code.coding_agent.modes.interactive.transcript.presenter import (
         STREAM_COALESCE_GROWTH_CHARS,
         STREAM_COALESCE_MIN_CHARS,
         should_coalesce_stream_render,
@@ -2424,7 +2439,7 @@ def test_should_coalesce_stream_render_keeps_short_paragraphs_live() -> None:
 
 def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path: Path) -> None:
     """A long open paragraph skips intermediate re-renders, yet the committed block is complete."""
-    from agent_code.coding_agent.modes.interactive.transcript.block_log import (
+    from agent_code.coding_agent.modes.interactive.transcript.presenter import (
         STREAM_COALESCE_MIN_CHARS,
     )
 
@@ -2435,25 +2450,25 @@ def test_long_streamed_paragraph_coalesces_renders_without_losing_text(tmp_path:
             log = app.query_one(BlockLog)
 
             def feed(batch: list[WireEvent]) -> None:
-                app._handle_batch(batch)
+                app.apply_wire_batch(batch)
 
             body = "word " * ((STREAM_COALESCE_MIN_CHARS // 5) + 100)
             feed([TurnStarted(), TextDelta(body)])
             await pilot.pause()
-            rendered = log._stream_rendered_chars
+            rendered = _transcript(app).stream_rendered_chars
             assert rendered >= len(body)
 
             # A short tail is coalesced: the block is not re-laid-out for every delta.
             feed([TextDelta("tail")])
             await pilot.pause()
-            assert log._stream_rendered_chars == rendered
+            assert _transcript(app).stream_rendered_chars == rendered
             block = log.query_one(TextBlock)
             assert "tail" not in str(block.content)
 
             # Closing the paragraph commits the full text, tail included.
             feed([TextDelta("\n\n")])
             await pilot.pause()
-            assert log._streaming_text is None
+            assert not _transcript(app).has_streaming_block
             committed = _log_text(app)
             assert "tail" in committed
             assert committed.count("word") == body.count("word")
@@ -2517,16 +2532,12 @@ def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path:
                     for e in batch.events
                 ]
                 if any(
-                    isinstance(e, TextDelta) and "reply:cron hello" in e.text
-                    for e in wire_events
+                    isinstance(e, TextDelta) and "reply:cron hello" in e.text for e in wire_events
                 ):
                     break
 
             wire_events = [
-                e
-                for batch in received_events
-                if isinstance(batch, WireBatch)
-                for e in batch.events
+                e for batch in received_events if isinstance(batch, WireBatch) for e in batch.events
             ]
             deltas = [e.text for e in wire_events if isinstance(e, TextDelta)]
             assert any("reply:first turn" in t for t in deltas)
@@ -2559,10 +2570,7 @@ def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path:
             received_events.clear()
             agent_session.submit_text("/help")
             slash_events = [
-                e
-                for batch in received_events
-                if isinstance(batch, WireBatch)
-                for e in batch.events
+                e for batch in received_events if isinstance(batch, WireBatch) for e in batch.events
             ]
             assert any(isinstance(e, Line) and e.spans for e in slash_events)
 
@@ -2571,5 +2579,306 @@ def test_headless_agent_session_runs_turns_routes_slash_and_polls_cron(tmp_path:
         finally:
             unsubscribe()
             agent_session.stop()
+
+    asyncio.run(run())
+
+
+# ---- interactive presenter / modal / completion boundaries -------------------
+
+
+def test_session_presenter_live_property_is_isolated_snapshot(tmp_path: Path) -> None:
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            snapshot = app.session_presenter.live
+            snapshot.pending_preview.append("injected")
+            snapshot.turn_active = True
+            fresh = app.session_presenter.live
+            assert fresh.pending_preview == []
+            assert fresh.turn_active is False
+
+    asyncio.run(run())
+
+
+def test_modal_hides_completion_and_renders_preview_overlay(tmp_path: Path) -> None:
+    """Opening a modal hides completion; global key capture beats priority bindings/focus."""
+    from agent_code.coding_agent.modes.interactive.chrome.panels import LivePanel
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            completion_menu = app.query_one("#completion", OptionList)
+            prompt_menu = app.query_one("#prompt-menu", OptionList)
+            await pilot.press("/")
+            await pilot.pause()
+            assert completion_menu.display is True
+
+            task = asyncio.create_task(
+                app.prompt_coordinator.ask(
+                    {
+                        "type": "confirm",
+                        "message": "Apply edit?",
+                        "default": False,
+                        "header": "diff a.py — waiting for approval",
+                        "detail": "--- a.py\n+++ a.py",
+                    }
+                )
+            )
+            await pilot.pause()
+            assert completion_menu.display is False
+            assert prompt_menu.display is True
+            live = app.query_one(LivePanel)
+            assert "diff a.py" in str(live.content)
+
+            # Focus away and press a priority binding; the modal still owns the keyboard.
+            app.query_one(BlockLog).focus()
+            await pilot.pause()
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            assert app.agent_session.state.permission_mode == "default"
+            await pilot.press("y")
+            await pilot.pause()
+            assert await task is True
+            assert prompt_menu.display is False
+            assert completion_menu.display is False
+            assert "diff a.py" not in str(app.query_one(LivePanel).content)
+
+    asyncio.run(run())
+
+
+def test_completion_does_not_accept_stale_suggestions_after_text_changes(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.prompt_input
+            menu = app.query_one("#completion", OptionList)
+            await pilot.press("/")
+            await pilot.pause()
+            assert menu.display is True
+
+            prompt.load_text("hello")
+            app.completion_controller.accept()
+            assert prompt.text == "hello"
+            assert menu.display is False
+
+    asyncio.run(run())
+
+
+def test_confirm_prompt_ignores_unmapped_letter_key(tmp_path: Path) -> None:
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            task = asyncio.create_task(
+                app.prompt_coordinator.ask({"type": "confirm", "message": "Run?", "default": False})
+            )
+            await pilot.pause()
+            await pilot.press("a")
+            await pilot.pause()
+            assert not task.done()
+            assert app.prompt_modal.is_active
+            await pilot.press("n")
+            await pilot.pause()
+            assert await task is False
+
+    asyncio.run(run())
+
+
+def test_resume_picker_does_not_override_active_prompt(tmp_path: Path) -> None:
+    from agent_code.coding_agent import Session
+
+    Session.create(tmp_path)
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            menu = app.query_one("#prompt-menu", OptionList)
+            task = asyncio.create_task(
+                app.prompt_coordinator.ask({"type": "confirm", "message": "Run?", "default": False})
+            )
+            await pilot.pause()
+            assert menu.display is True
+
+            app.submit_prompt("/resume")
+            await pilot.pause()
+            await pilot.pause()
+            assert app.prompt_modal.is_active
+            assert "Cannot open session picker while another prompt is active." in _log_text(app)
+
+            await pilot.press("y")
+            await pilot.pause()
+            assert await task is True
+
+    asyncio.run(run())
+
+
+def test_prompt_coordinator_serializes_modal_and_cleans_up_on_cancel(tmp_path: Path) -> None:
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            menu = app.query_one("#prompt-menu", OptionList)
+
+            first = asyncio.create_task(
+                app.prompt_coordinator.ask(
+                    {"type": "confirm", "message": "First?", "default": False}
+                )
+            )
+            await pilot.pause()
+            assert app.prompt_modal.is_active
+            second = asyncio.create_task(
+                app.prompt_coordinator.ask(
+                    {"type": "confirm", "message": "Second?", "default": False}
+                )
+            )
+            await pilot.pause()
+            pending = app.prompt_modal.pending
+            assert pending is not None
+            assert getattr(pending.model, "message", "") == "First?"
+
+            await pilot.press("y")
+            await pilot.pause()
+            assert await first is True
+
+            for _ in range(100):
+                await pilot.pause(0.01)
+                pending = app.prompt_modal.pending
+                if pending is not None and getattr(pending.model, "message", "") == "Second?":
+                    break
+            assert pending is not None
+            assert getattr(pending.model, "message", "") == "Second?"
+            await pilot.press("n")
+            await pilot.pause()
+            assert await second is False
+
+            third = asyncio.create_task(
+                app.prompt_coordinator.ask(
+                    {"type": "confirm", "message": "Third?", "default": False}
+                )
+            )
+            await pilot.pause()
+            assert app.prompt_modal.is_active
+            third.cancel()
+            try:
+                await third
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError("ask task should have been cancelled")
+            await pilot.pause()
+            assert not app.prompt_modal.is_active
+            assert menu.display is False
+
+    asyncio.run(run())
+
+
+def test_modal_blocks_paste_events(tmp_path: Path) -> None:
+    from textual.events import Paste
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            prompt = app.prompt_input
+            task = asyncio.create_task(
+                app.prompt_coordinator.ask({"type": "confirm", "message": "Run?", "default": False})
+            )
+            await pilot.pause()
+            assert app.prompt_modal.is_active
+
+            app.post_message(Paste("blocked via app"))
+            prompt.post_message(Paste("blocked directly"))
+            await pilot.pause()
+            assert prompt.text == ""
+
+            await pilot.press("y")
+            await pilot.pause()
+            assert await task is True
+
+    asyncio.run(run())
+
+
+def test_completion_refresh_failure_closes_menu(tmp_path: Path) -> None:
+    from typing import Any
+
+    class _FailingSource:
+        def requires_thread(self, line: str) -> bool:
+            return True
+
+        def suggestions(self, line: str) -> tuple[list[Any], int]:
+            return [], 0
+
+        async def suggestions_async(self, line: str) -> tuple[list[Any], int]:
+            raise OSError("scan failed")
+
+    async def run() -> None:
+        app = _make_app(tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            ctrl = app.completion_controller
+            ctrl.source = cast(Any, _FailingSource())
+            app.prompt_input.load_text("@x")
+            ctrl.request_refresh()
+            for _ in range(50):
+                await pilot.pause(0.01)
+                if not ctrl.is_open:
+                    break
+            assert ctrl.is_open is False
+            assert app.query_one("#completion", OptionList).display is False
+
+    asyncio.run(run())
+
+
+def test_session_picker_rechecks_busy_and_modal_after_discovery(tmp_path: Path) -> None:
+    from typing import Any
+
+    from agent_code.coding_agent import Session
+    from agent_code.coding_agent.modes.interactive.modals.session_picker import (
+        open_session_picker,
+    )
+
+    Session.create(tmp_path)
+
+    class _FakeModal:
+        def __init__(self, active: bool) -> None:
+            self.is_active = active
+            self.begun = False
+
+        def begin(self, request: Any, *, on_resolve: Any) -> int:
+            self.begun = True
+            return 1
+
+    async def run() -> None:
+        notices: list[OutputChunk] = []
+        busy_modal = _FakeModal(active=False)
+        await open_session_picker(
+            cwd=tmp_path,
+            current_id=None,
+            modal=cast(Any, busy_modal),
+            on_select=lambda _session_id: None,
+            on_notice=notices.append,
+            is_busy=lambda: True,
+        )
+        assert busy_modal.begun is False
+        assert any("Cannot /resume while a turn is running." in n.text for n in notices)
+
+        notices.clear()
+        active_modal = _FakeModal(active=True)
+        await open_session_picker(
+            cwd=tmp_path,
+            current_id=None,
+            modal=cast(Any, active_modal),
+            on_select=lambda _session_id: None,
+            on_notice=notices.append,
+            is_busy=lambda: False,
+        )
+        assert active_modal.begun is False
+        assert any("Cannot open session picker" in n.text for n in notices)
 
     asyncio.run(run())

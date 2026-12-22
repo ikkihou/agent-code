@@ -1,29 +1,20 @@
-"""Textual REPL application: pure UI layer driven by one-way AgentSession events."""
+"""Textual REPL application: thin shell coordinated by presenters and controller ports."""
 
 from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
-import sys
 import time
 from pathlib import Path
-from typing import Any
 
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import OptionList
 
-from ....llm import ABORT_POLL_S
-from ....presentation import (
-    OutputChunk,
-    TranscriptItem,
-    TranscriptSink,
-    WireEvent,
-    render_live,
-)
+from ....presentation import OutputChunk, WireEvent
 from ...core.agent_session import (
     AgentSession,
     SessionEvent,
@@ -34,15 +25,19 @@ from ...core.agent_session import (
     WireBatch,
 )
 from ...core.session_manager import Session
-from ...core.state import PromptRequest
 from .chrome.panels import LivePanel, QuestionLine, StatusBar, StatusInfo
 from .input.completer import CompletionSource
 from .input.completion_menu import CompletionController
+from .input.key_router import PromptKeyRouter
 from .input.paste import PasteCache
 from .input.prompt import PromptInput
-from .modals.approval import ApprovalController, format_prompt_answer
-from .modals.session_picker import open_resume_picker
+from .modals.modal_host import PromptModalHost
+from .modals.session_picker import open_session_picker
+from .presenters.prompt_coordinator import PromptCoordinator
+from .presenters.session_presenter import SessionPresenter
+from .presenters.status_presenter import StatusPresenter
 from .selection import SelectionScreen
+from .terminal import TerminalAdapter
 from .theme import AGENT_THEME
 from .transcript.block_log import BlockLog
 
@@ -87,21 +82,28 @@ class AgentApp(App[None]):
         self.theme = AGENT_THEME.name
 
         self._agent_session = agent_session
+        self._terminal = TerminalAdapter(self)
         self._paste_cache = PasteCache()
-        self._transcript = TranscriptSink()
-        self._live = self._transcript.live
-        self._completion_ctrl: CompletionController | None = None
-        self._approval_ctrl: ApprovalController | None = None
-        self._clipboard_tasks: set[asyncio.Task[None]] = set()
-
-        self._banner: OutputChunk | None = None
-        self._initial_items: list[TranscriptItem] = self._agent_session.take_initial_transcript()
+        banner: OutputChunk | None = None
+        initial_items = agent_session.take_initial_transcript()
         if initial_output:
             banner = (
                 OutputChunk(initial_output) if isinstance(initial_output, str) else initial_output
             )
-            self._banner = banner
-            self._initial_items.insert(0, banner)
+            initial_items.insert(0, banner)
+        self._presenter = SessionPresenter(
+            agent_session,
+            initial_items=initial_items,
+            banner=banner,
+        )
+        self._prompt: PromptInput | None = None
+        self._live_panel: LivePanel | None = None
+        self._completion_source: CompletionSource | None = None
+        self._completion_ctrl: CompletionController | None = None
+        self._prompt_modal: PromptModalHost | None = None
+        self._prompt_coordinator: PromptCoordinator | None = None
+        self._status_presenter: StatusPresenter | None = None
+        self._picker_tasks: set[asyncio.Task[None]] = set()
 
         self._agent_session.subscribe(self._on_session_event)
 
@@ -115,229 +117,279 @@ class AgentApp(App[None]):
         """Return the currently active session, if any."""
         return self._agent_session.session
 
+    @property
+    def session_presenter(self) -> SessionPresenter:
+        """Return the presenter owning transcript and live viewport state."""
+        return self._presenter
+
+    @property
+    def terminal(self) -> TerminalAdapter:
+        """Return the terminal OS adapter."""
+        return self._terminal
+
+    @property
+    def prompt_input(self) -> PromptInput:
+        """Return the mounted prompt input widget."""
+        if self._prompt is None:
+            raise RuntimeError("prompt input is not mounted yet")
+        return self._prompt
+
+    @property
+    def paste_cache(self) -> PasteCache:
+        """Return the app's oversized paste cache."""
+        return self._paste_cache
+
+    @property
+    def completion_controller(self) -> CompletionController:
+        """Return the completion menu controller."""
+        if self._completion_ctrl is None:
+            raise RuntimeError("completion controller is not mounted yet")
+        return self._completion_ctrl
+
+    @property
+    def prompt_modal(self) -> PromptModalHost:
+        """Return the prompt modal host."""
+        if self._prompt_modal is None:
+            raise RuntimeError("prompt modal host is not mounted yet")
+        return self._prompt_modal
+
+    @property
+    def prompt_coordinator(self) -> PromptCoordinator:
+        """Return the prompt coordinator bridging core asks to the modal."""
+        if self._prompt_coordinator is None:
+            raise RuntimeError("prompt coordinator is not mounted yet")
+        return self._prompt_coordinator
+
     def compose(self) -> ComposeResult:
         """Compose the vertical stack of REPL widgets."""
         with Vertical():
             yield BlockLog(id="log")
             yield LivePanel(id="live")
             yield QuestionLine(id="question")
+            yield OptionList(id="prompt-menu")
             yield OptionList(id="completion")
             with Vertical(id="prompt-card"):
                 yield PromptInput(id="prompt")
-                yield StatusInfo(self._agent_session.state, id="status-info")
-            yield StatusBar(self._agent_session.state, self._agent_session.cwd, id="status")
+                yield StatusInfo(id="status-info")
+            yield StatusBar(id="status")
 
     def get_default_screen(self) -> Screen[None]:
         """Use a screen with scroll-aware drag selection for the log."""
         return SelectionScreen(id="_default")
 
+    async def on_event(self, event: events.Event) -> None:
+        """Route input to an active modal before priority bindings or focus can consume it."""
+        if not event.is_forwarded:
+            modal = self._prompt_modal
+            if modal is not None and modal.is_active:
+                if isinstance(event, events.Paste):
+                    event.stop()
+                    event.prevent_default()
+                    return
+                if (
+                    isinstance(event, events.Key)
+                    and event.key != "ctrl+c"
+                    and modal.handle_key(event.key)
+                ):
+                    event.stop()
+                    event.prevent_default()
+                    return
+        await super().on_event(event)
+
     def on_mount(self) -> None:
-        """Initialize controllers, replay initial history after layout, and start the session loop."""
-        self.call_after_refresh(self._replay_initial_items)
+        """Wire presenters/controllers to the mounted widgets and start the session loop."""
+        log = self.query_one(BlockLog)
+        self._presenter.attach_log(log)
+        self.call_after_refresh(self._presenter.replay_initial)
 
         self._prompt = self.query_one(PromptInput)
-        menu = self.query_one(OptionList)
+        self._live_panel = self.query_one(LivePanel)
+        completion_menu = self.query_one("#completion", OptionList)
+        prompt_menu = self.query_one("#prompt-menu", OptionList)
         question_line = self.query_one(QuestionLine)
 
+        self._completion_source = CompletionSource(
+            self._agent_session.slash_registry,
+            self._agent_session.cwd,
+        )
         self._completion_ctrl = CompletionController(
-            CompletionSource(self._agent_session.slash_registry, self._agent_session.cwd),
-            menu,
+            self._completion_source,
+            completion_menu,
             self._prompt,
         )
-        self._approval_ctrl = ApprovalController(
-            self._live,
+        self._prompt_modal = PromptModalHost(
             question_line,
-            menu,
-            on_change=self._on_approval_changed,
+            prompt_menu,
+            on_change=self._on_prompt_modal_changed,
+        )
+        self._prompt_coordinator = PromptCoordinator(
+            self._agent_session.state,
+            self._prompt_modal,
+            self._presenter,
+        )
+        self._prompt_coordinator.install()
+
+        self._prompt.key_router = PromptKeyRouter(
+            self._prompt,
+            modal=self._prompt_modal,
+            completion=self._completion_ctrl,
+            on_steer=self._agent_session.steer_queued,
+        )
+        self._prompt.paste_cache = self._paste_cache
+        self._prompt.cursor_visibility_handler = self._terminal.set_cursor_visible
+        self._prompt.input_blocked = lambda: (
+            self._prompt_modal is not None and self._prompt_modal.is_active
+        )
+        self._prompt.set_permission_mode(self._agent_session.state.permission_mode)
+
+        self._status_presenter = StatusPresenter(
+            self._agent_session.state,
+            self._agent_session.cwd,
+        )
+        self._status_presenter.attach(
+            self.query_one(StatusInfo),
+            self.query_one(StatusBar),
         )
 
-        self._prompt.completion_handler = self._completion_ctrl.handle_key
-        self._prompt.prompt_key_handler = self._approval_ctrl.handle_key
-        self._prompt.paste_cache = self._paste_cache
-        self._prompt.set_permission_mode(self._agent_session.state.permission_mode)
         self._prompt.focus()
-        self.set_terminal_cursor(True)
+        self._terminal.set_cursor_visible(True)
 
-        self._agent_session.state.asker = self._ask
         self._agent_session.schedule_wire_drain = self.call_after_refresh
         self._agent_session.start()
         self.set_interval(0.12, self._tick_spinner)
         if self._agent_session.has_cron:
             self.set_interval(1.0, self._agent_session.poll_cron)
 
+    def shutdown(self) -> None:
+        """Cancel background UI tasks and detach presenters before exit."""
+        for task in list(self._picker_tasks):
+            task.cancel()
+        self._picker_tasks.clear()
+        if self._prompt_coordinator is not None:
+            self._prompt_coordinator.uninstall()
+        if self._status_presenter is not None:
+            self._status_presenter.close()
+        if self._completion_ctrl is not None:
+            self._completion_ctrl.close()
+        self._terminal.close()
+
     # ---- One-way SessionEvent subscriber & UI refresh -----------------------
 
     def _on_session_event(self, event: SessionEvent) -> None:
         """React to one-way events emitted by AgentSession."""
         if isinstance(event, WireBatch):
-            self._handle_batch(event.events)
+            self.apply_wire_batch(event.events)
         elif isinstance(event, SessionSwitched):
             self._on_session_switched(event)
         elif isinstance(event, SessionPickRequested):
-            self._open_resume_picker(event.cwd, event.current_id)
+            self._schedule_resume_picker(event.cwd, event.current_id)
         elif isinstance(event, SessionStateChanged):
-            self._live.queued_prompts = list(event.queued_prompts)
-            self._live.steering_prompts = list(event.steering_prompts)
+            self._presenter.set_pending_prompts(
+                list(event.queued_prompts),
+                list(event.steering_prompts),
+            )
             self._refresh_live()
             self._sync_status()
         elif isinstance(event, SessionExitRequested):
             self.exit()
 
-    def _handle_batch(self, batch: list[WireEvent]) -> None:
-        """Fold a wire event batch through TranscriptSink and update UI widgets."""
+    def apply_wire_batch(self, batch: list[WireEvent]) -> None:
+        """Fold a wire event batch through the session presenter and refresh chrome."""
         if not self.is_running:
             return
-        for item in self._transcript.handle_batch(batch):
-            self._commit_item(item)
-        self.query_one(BlockLog).update_streaming_text(self._live.streaming_text())
+        self._presenter.handle_batch(batch)
         self._refresh_live()
         self._sync_status()
-
-    def _commit_item(self, item: TranscriptItem) -> None:
-        """Persist ``item`` to the session sidecar and mount it into BlockLog."""
-        self._agent_session.record_transcript(item)
-        if not self.is_running:
-            return
-        self.query_one(BlockLog).append_item(item)
 
     def _on_session_switched(self, event: SessionSwitched) -> None:
-        """Reset UI TranscriptSink and replay the switched session into BlockLog."""
-        self._initial_items.clear()
-        self._transcript = TranscriptSink()
-        self._live = self._transcript.live
-        if self._approval_ctrl is not None:
-            self._approval_ctrl._live = self._live
-        if not self.is_running:
-            return
-        log = self.query_one(BlockLog)
-        log.clear_blocks()
-        if self._banner is not None:
-            log.append_item(self._banner)
-        for item in event.replay_items:
-            log.append_item(item)
-        log.append_item(event.notice)
+        """Reset transcript state and replay the switched session into the log."""
+        self._presenter.switch_session(event)
+        if self._completion_source is not None:
+            self._completion_source.invalidate_sessions()
         self._refresh_live()
         self._sync_status()
-
-    def _replay_initial_items(self) -> None:
-        """Mount the startup banner and resumed transcript items without re-persisting them."""
-        if not self._initial_items:
-            return
-        log = self.query_one(BlockLog)
-        for item in self._initial_items:
-            log.append_item(item)
-        self._initial_items.clear()
 
     def _tick_spinner(self) -> None:
         """Advance the LiveArea spinner frame while a turn is active."""
-        if self._live.turn_active:
-            self._live.spinner_frame += 1
+        if self._presenter.advance_spinner():
             self._refresh_live()
 
     def _refresh_live(self) -> None:
-        """Re-render the LivePanel widget."""
-        if not self.is_running:
+        """Re-render the LivePanel widget from the presenter's composed snapshot."""
+        if not self.is_running or self._live_panel is None:
             return
         queued, steering = self._agent_session.state.pending_prompts_snapshot()
-        self._live.queued_prompts = queued
-        self._live.steering_prompts = steering
-        try:
-            live_panel = self.query_one(LivePanel)
-        except Exception:
-            return
+        self._presenter.set_pending_prompts(queued, steering)
+        live_panel = self._live_panel
         width = live_panel.content_size.width or max(self.size.width - 4, 1)
-        live_panel.show(render_live(self._live, max(width, 1), time.monotonic()))
+        live_panel.show(self._presenter.render_live(max(width, 1), time.monotonic()))
 
     def _sync_status(self) -> None:
-        """Sync the PromptInput mode class, status panel, and bottom status line."""
+        """Sync the PromptInput mode class and status panels from the status presenter."""
         if not self.is_running:
             return
-        try:
-            self.query_one(PromptInput).set_permission_mode(
-                self._agent_session.state.permission_mode
-            )
-            self.query_one(StatusInfo).refresh_status()
-            self.query_one(StatusBar).refresh_status()
-        except Exception:
-            return
+        if self._prompt is not None:
+            self._prompt.set_permission_mode(self._agent_session.state.permission_mode)
+        if self._status_presenter is not None:
+            self._status_presenter.refresh()
 
-    # ---- Interactive approval & choice prompts ------------------------------
-
-    async def _ask(self, request: PromptRequest) -> Any:
-        """Await the user's answer to ``request``, racing the abort signal.
-
-        The approval menu resolves a ``Future`` from the UI loop; an abort set elsewhere
-        (a tool, a hook, an external signal) dismisses the modal and settles the default.
-        """
-        abort_event = self._agent_session.state.abort_event
-        if abort_event.is_set():
-            return self._default_answer(request)
-        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-
-        def _resolve(option_index: int) -> None:
-            if future.done():
-                return
-            future.set_result(self._answer(request, option_index))
-            self._commit_item(self._answer_chunk(request, option_index))
-
-        if self._approval_ctrl is None:
-            return self._default_answer(request)
-        self._approval_ctrl.begin(request, on_resolve=_resolve)
-        while not future.done():
-            try:
-                return await asyncio.wait_for(asyncio.shield(future), timeout=ABORT_POLL_S)
-            except asyncio.TimeoutError:
-                if abort_event.is_set():
-                    future.cancel()
-                    if self._approval_ctrl.is_active:
-                        self._approval_ctrl.handle_key("escape")
-                    return self._default_answer(request)
-        return future.result()
-
-    @staticmethod
-    def _default_answer(request: PromptRequest) -> Any:
-        """Return the cancel answer for ``request`` (abort path)."""
-        return "0" if request.get("type") == "choice" else False
-
-    @staticmethod
-    def _answer(request: PromptRequest, option_index: int) -> Any:
-        """Map a 0-based option index to the answer value for ``request``."""
-        if request.get("type") == "choice":
-            labels = list(request.get("labels") or [])
-            return str(option_index + 1) if 0 <= option_index < len(labels) else "0"
-        return option_index == 0
-
-    @staticmethod
-    def _answer_chunk(request: PromptRequest, option_index: int) -> OutputChunk:
-        """Format the settled prompt and answer for the conversation log."""
-        if request.get("type") == "choice":
-            labels = [str(label) for label in (request.get("labels") or [])]
-            answer = labels[option_index] if 0 <= option_index < len(labels) else "skip"
-            return format_prompt_answer(request, answer)
-        return format_prompt_answer(request, "yes" if option_index == 0 else "no")
-
-    def _on_approval_changed(self) -> None:
-        """Refresh UI panels when an approval prompt opens or resolves."""
+    def _on_prompt_modal_changed(self) -> None:
+        """Mirror modal state into the live viewport and hide competing overlays."""
+        modal = self._prompt_modal
+        if modal is not None and modal.is_active:
+            if self._completion_ctrl is not None:
+                self._completion_ctrl.hide()
+            if self._prompt is not None:
+                self._prompt.cancel_paste_burst()
+            self._presenter.set_prompt_preview(modal.preview_lines)
+        else:
+            self._presenter.set_prompt_preview(None)
         self._refresh_live()
         self._sync_status()
 
-    def _open_resume_picker(self, cwd: Path, current_id: str | None) -> None:
-        """Open an interactive OptionList menu to choose and hot-reload a saved session."""
+    def _schedule_resume_picker(self, cwd: Path, current_id: str | None) -> None:
+        """Check availability, cancel stale picker lookups, and open the async picker."""
         if self._agent_session.busy:
-            self._commit_item(OutputChunk("Cannot /resume while a turn is running.\n"))
+            self._presenter.append_notice(OutputChunk("Cannot /resume while a turn is running.\n"))
             return
-        open_resume_picker(
-            cwd=cwd,
-            current_id=current_id,
-            approval_ctrl=self._approval_ctrl,
-            log=self.query_one(BlockLog),
-            on_commit=self._commit_item,
-            on_select=self._agent_session.switch_session,
-        )
+        modal = self._prompt_modal
+        if modal is None:
+            return
+        if modal.is_active:
+            self._presenter.append_notice(
+                OutputChunk("Cannot open session picker while another prompt is active.\n")
+            )
+            return
+        for pending_task in list(self._picker_tasks):
+            pending_task.cancel()
+        self._picker_tasks.clear()
+        task = asyncio.create_task(self._open_resume_picker(cwd, current_id, modal))
+        self._picker_tasks.add(task)
+        task.add_done_callback(self._picker_tasks.discard)
+
+    async def _open_resume_picker(
+        self,
+        cwd: Path,
+        current_id: str | None,
+        modal: PromptModalHost,
+    ) -> None:
+        try:
+            await open_session_picker(
+                cwd=cwd,
+                current_id=current_id,
+                modal=modal,
+                on_select=self._agent_session.switch_session,
+                on_notice=self._presenter.append_notice,
+                is_busy=lambda: self._agent_session.busy,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._presenter.append_notice(OutputChunk(f"Resume picker failed: {exc}\n"))
 
     # ---- User input events --------------------------------------------------
 
-    def _submit_text(self, text: str) -> None:
+    def submit_prompt(self, text: str) -> None:
         """Expand any paste placeholders and submit the user text to AgentSession."""
         stripped = text.strip()
         if not stripped:
@@ -347,18 +399,18 @@ class AgentApp(App[None]):
 
     def on_text_area_changed(self, _message: PromptInput.Changed) -> None:
         """Refresh autocomplete suggestions whenever the prompt text changes."""
-        if self._approval_ctrl is not None and self._approval_ctrl.is_active:
+        if self._prompt_modal is not None and self._prompt_modal.is_active:
             return
         if self._completion_ctrl is not None:
-            self._completion_ctrl.refresh()
+            self._completion_ctrl.request_refresh()
 
     def on_prompt_input_submitted(self, message: PromptInput.Submitted) -> None:
         """Record prompt history, submit the text, and clear the input editor."""
-        is_prompt_active = self._approval_ctrl is not None and self._approval_ctrl.is_active
+        is_prompt_active = self._prompt_modal is not None and self._prompt_modal.is_active
         if not is_prompt_active and message.text.strip():
-            self._prompt.record_history(message.text)
-        self._submit_text(message.text)
-        self._prompt.load_text("")
+            self.prompt_input.record_history(message.text)
+        self.submit_prompt(message.text)
+        self.prompt_input.load_text("")
 
     def on_prompt_input_abort(self, _message: PromptInput.Abort) -> None:
         """Handle Ctrl+C pressed inside PromptInput."""
@@ -366,43 +418,23 @@ class AgentApp(App[None]):
 
     # ---- Terminal cursor & clipboard ----------------------------------------
 
-    def set_terminal_cursor(self, visible: bool) -> None:
-        """Show or hide the terminal hardware cursor so macOS IME windows anchor to the caret."""
-        driver = self._driver
-        if driver is None or self.is_headless:
-            return
-        driver.write("\x1b[?25h" if visible else "\x1b[?25l")
-        driver.flush()
-
     def copy_to_clipboard(self, text: str) -> None:
         """Copy ``text`` via OSC 52 and pipe to ``pbcopy`` on macOS."""
         super().copy_to_clipboard(text)
-        if sys.platform == "darwin" and not self.is_headless:
-            task = asyncio.create_task(asyncio.to_thread(_pbcopy, text))
-            self._clipboard_tasks.add(task)
-            task.add_done_callback(self._clipboard_tasks.discard)
+        self._terminal.copy_to_clipboard(text)
 
     def on_text_selected(self) -> None:
         """Notify the user that Ctrl+C copies the active mouse selection."""
         if self.is_headless or not self.screen.get_selected_text():
             return
-        self.notify("Text selected \u2014 ctrl+c copies it", timeout=2)
-
-    def _copy_selection(self) -> bool:
-        """Copy and clear any active screen text selection; return True if copied."""
-        selection = self.screen.get_selected_text()
-        if not selection:
-            return False
-        self.copy_to_clipboard(selection)
-        self.screen.clear_selection()
-        return True
+        self.notify("Text selected — ctrl+c copies it", timeout=2)
 
     # ---- Key actions --------------------------------------------------------
 
     def action_escape_key(self) -> None:
         """Dismiss the active modal/completion menu or abort the running turn."""
-        if self._approval_ctrl is not None and self._approval_ctrl.is_active:
-            self._approval_ctrl.handle_key("escape")
+        if self._prompt_modal is not None and self._prompt_modal.is_active:
+            self._prompt_modal.handle_key("escape")
             return
         if self._completion_ctrl is not None and self._completion_ctrl.is_open:
             self._completion_ctrl.hide()
@@ -411,12 +443,12 @@ class AgentApp(App[None]):
 
     def action_abort_or_quit(self) -> None:
         """Copy selected text, abort an active turn, or exit the REPL when idle."""
-        if self._copy_selection():
+        if self._terminal.copy_selection(self.screen):
             return
-        if self._approval_ctrl is not None and self._approval_ctrl.is_active:
+        if self._prompt_modal is not None and self._prompt_modal.is_active:
             if self._agent_session.busy:
                 self._agent_session.abort()
-            self._approval_ctrl.handle_key("escape")
+            self._prompt_modal.handle_key("escape")
             return
         if self._agent_session.busy:
             self._agent_session.abort()
@@ -433,21 +465,7 @@ class AgentApp(App[None]):
 
     def action_toggle_last_fold(self) -> None:
         """Expand or collapse the most recent foldable block in BlockLog."""
-        self.query_one(BlockLog).toggle_latest_fold()
-
-
-def _pbcopy(text: str) -> None:
-    """Write ``text`` to the macOS clipboard via ``pbcopy``."""
-    try:
-        subprocess.run(
-            ["pbcopy"],
-            input=text.encode("utf-8"),
-            timeout=2,
-            check=False,
-            capture_output=True,
-        )
-    except OSError, subprocess.SubprocessError:
-        pass
+        self._presenter.toggle_latest_fold()
 
 
 def run_interactive_shell(
@@ -460,5 +478,9 @@ def run_interactive_shell(
     try:
         app.run(inline=False, inline_no_clear=True)
     finally:
+        app.shutdown()
         agent_session.stop()
         agent_session.state.asker = None
+
+
+__all__ = ["AgentApp", "run_interactive_shell"]

@@ -1,1 +1,1 @@
-"""Interactive approval, single-choice, and session picker modals."""
+"""Interactive prompt modal host and session picker flows."""

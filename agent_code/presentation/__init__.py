@@ -39,7 +39,13 @@ from .theme import (
     css_variables,
     style,
 )
-from .transcript.events import event_to_chunks, format_tool_call, format_tool_fold, tool_outcome
+from .transcript.events import (
+    event_to_chunks,
+    format_tool_call,
+    format_tool_fold,
+    tool_category,
+    tool_outcome,
+)
 from .transcript.live import (
     LiveArea,
     cap_preview_lines,
@@ -127,6 +133,7 @@ __all__ = [
     "split_path",
     "step_summary_parts",
     "style",
+    "tool_category",
     "tool_outcome",
     "visible_width",
 ]

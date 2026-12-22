@@ -1,1 +1,1 @@
-"""Startup banner, bottom status bar, display panels, and terminal cell width helpers."""
+"""Display panels and pure status rendering for the interactive chrome."""

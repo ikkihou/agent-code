@@ -19,6 +19,26 @@ from ..wire import (
 _TOOL_MARKS: dict[str, str] = {"ok": "✓", "error": "✗", "declined": "⊘", "skipped": "⊘"}
 _MAX_FOLD_NAMES = 6
 
+_READ_TOOL_NAMES: frozenset[str] = frozenset({"read_file", "list_files", "glob", "grep"})
+_EDIT_TOOL_NAMES: frozenset[str] = frozenset({"file_edit", "file_write"})
+_COMMAND_TOOL_NAMES: frozenset[str] = frozenset({"bash"})
+
+
+def tool_category(name: str) -> str:
+    """Classify a tool name into the transcript's display grouping category.
+
+    Returns one of ``"read"``, ``"command"``, ``"edit"``, or ``"other"``. This is
+    presentation metadata shared by the interactive views, not execution policy.
+    """
+    if name in _READ_TOOL_NAMES:
+        return "read"
+    if name in _COMMAND_TOOL_NAMES:
+        return "command"
+    if name in _EDIT_TOOL_NAMES:
+        return "edit"
+    return "other"
+
+
 _SUMMARY_KEYS: tuple[str, ...] = (
     "command",
     "file_path",

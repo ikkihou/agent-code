@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from ....core.filesystem import SkipPolicy, load_gitignore, should_skip
-from ....core.session_manager import format_session_label, list_sessions
+from ....core.session_manager import SessionSummary, format_session_label, list_sessions
 from ....core.slash import SlashRegistry, default_slash_registry
 
 _FILE_SCAN_TTL = 1.0
+_SESSION_LIST_TTL = 2.0
 _MAX_MENTION_FILES = 2000
 _MAX_MENTION_RESULTS = 32
 _TRIGGER_GUARDS: frozenset[str] = frozenset((".", "-", "_", "`", "'", '"', ":", "@", "#", "~"))
@@ -190,9 +192,7 @@ class FileMentionCompleter:
                 ranked.append((ranks, path))
         ranked.sort(key=lambda item: item[0])
 
-        return [
-            Suggestion(insert=path, meta=path) for _, path in ranked[:_MAX_MENTION_RESULTS]
-        ]
+        return [Suggestion(insert=path, meta=path) for _, path in ranked[:_MAX_MENTION_RESULTS]]
 
 
 class CompletionSource:
@@ -202,6 +202,22 @@ class CompletionSource:
         self._cwd = cwd
         self._slash = SlashCompleter(registry)
         self._mention = FileMentionCompleter(cwd) if cwd is not None else None
+        self._sessions: list[SessionSummary] | None = None
+        self._sessions_at = float("-inf")
+
+    def invalidate_sessions(self) -> None:
+        """Drop the cached session list after a session switch or creation."""
+        self._sessions = None
+        self._sessions_at = float("-inf")
+
+    def _session_summaries(self) -> list[SessionSummary]:
+        """Return cached session summaries, refreshing after the short TTL."""
+        now = time.monotonic()
+        if self._sessions is None or now - self._sessions_at >= _SESSION_LIST_TTL:
+            assert self._cwd is not None
+            self._sessions = list_sessions(self._cwd)
+            self._sessions_at = time.monotonic()
+        return self._sessions
 
     def _resume_suggestions(self, prefix: str) -> list[Suggestion]:
         """Return session ID completion suggestions for ``/resume <prefix>``."""
@@ -209,7 +225,7 @@ class CompletionSource:
             return []
         needle = prefix.casefold()
         hits: list[Suggestion] = []
-        for summary in list_sessions(self._cwd):
+        for summary in self._session_summaries():
             if summary.session_id.casefold().startswith(needle):
                 hits.append(
                     Suggestion(
@@ -218,6 +234,16 @@ class CompletionSource:
                     )
                 )
         return hits
+
+    def requires_thread(self, line: str) -> bool:
+        """Return True when resolving ``line`` may perform filesystem/session I/O."""
+        if line.startswith("/") and not any(ch.isspace() for ch in line):
+            return False
+        if line.startswith("/resume "):
+            arg = line[len("/resume ") :]
+            if not any(ch.isspace() for ch in arg):
+                return True
+        return self._mention is not None and _extract_mention_fragment(line) is not None
 
     def suggestions(self, line: str) -> tuple[list[Suggestion], int]:
         """Return ``(suggestions, replace_len)`` for the active word at the end of ``line``."""
@@ -235,3 +261,9 @@ class CompletionSource:
                 index = line.rfind("@")
                 return mentions, len(line) - index
         return [], 0
+
+    async def suggestions_async(self, line: str) -> tuple[list[Suggestion], int]:
+        """Resolve suggestions without blocking the UI loop for filesystem/session I/O."""
+        if not self.requires_thread(line):
+            return self.suggestions(line)
+        return await asyncio.to_thread(self.suggestions, line)
