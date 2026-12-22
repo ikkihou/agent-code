@@ -246,7 +246,7 @@ class AgentApp(App[None]):
         except Exception:
             return
         width = live_panel.content_size.width or max(self.size.width - 4, 1)
-        live_panel.update(render_live(self._live, max(width, 1), time.monotonic()))
+        live_panel.show(render_live(self._live, max(width, 1), time.monotonic()))
 
     def _sync_status(self) -> None:
         """Sync the PromptInput mode class, status panel, and bottom status line."""

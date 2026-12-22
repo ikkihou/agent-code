@@ -260,17 +260,16 @@ async def run_agent_loop(
     if stream_fn is None:
         raise ValueError("run_agent_loop requires a stream_fn")
 
-    initial_messages = [dict(m) for m in prompts]
-    new_messages: list[dict[str, Any]] = list(initial_messages)
+    new_messages: list[dict[str, Any]] = [dict(m) for m in prompts]
     current_context = AgentContext(
-        messages=[*context.messages, *initial_messages],
+        messages=[*context.messages, *new_messages],
         tools=context.tools,
         system_prompt=context.system_prompt,
     )
 
     await emit_event(emit, AgentStart())
     await emit_event(emit, StepStart())
-    for message in initial_messages:
+    for message in new_messages:
         await emit_event(emit, MessageStart(message=message))
         await emit_event(emit, MessageEnd(message=message))
 
@@ -452,7 +451,6 @@ async def _run_loop(
                 await emit_event(emit, MessageEnd(message=msg_copy))
                 current_context.messages.append(msg_copy)
                 new_messages.append(msg_copy)
-            pending_messages = []
 
             if signal is not None and signal.is_set():
                 aborted_msg: dict[str, Any] = {

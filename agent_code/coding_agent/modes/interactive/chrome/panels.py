@@ -13,6 +13,14 @@ from ....core.state import RuntimeState
 from .status import GitInfo, read_git, render_status, render_status_info
 
 
+def _rich_text_key(text: Text) -> tuple[str, tuple[tuple[int, int, str], ...]]:
+    """Return a hashable fingerprint of a Rich ``Text``'s visible content and styles."""
+    return (
+        text.plain,
+        tuple((span.start, span.end, str(span.style)) for span in text.spans),
+    )
+
+
 class _MarkupFreeStatic(Static):
     """Static panel that renders plain Rich text without markup parsing."""
 
@@ -29,6 +37,29 @@ class _MarkupFreeStatic(Static):
 
 class LivePanel(_MarkupFreeStatic):
     """Displays in-progress turn state: spinner and pending preview."""
+
+    def __init__(
+        self,
+        *,
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+        disabled: bool = False,
+    ) -> None:
+        super().__init__(name=name, id=id, classes=classes, disabled=disabled)
+        self._last_key: tuple[str, tuple[tuple[int, int, str], ...]] | None = None
+        self._line_count = 0
+
+    def show(self, text: Text) -> None:
+        """Update the Live panel without re-laying out frames that keep the same height."""
+        key = _rich_text_key(text)
+        if key == self._last_key:
+            return
+        line_count = text.plain.count("\n") + 1
+        self._last_key = key
+        layout = line_count != self._line_count
+        self._line_count = line_count
+        self.update(text, layout=layout)
 
 
 class QuestionLine(_MarkupFreeStatic):
@@ -56,10 +87,16 @@ class StatusInfo(Static):
             disabled=disabled,
         )
         self._state = state
+        self._last_key: tuple[str, tuple[tuple[int, int, str], ...]] | None = None
 
     def refresh_status(self) -> None:
         """Re-render the mode/model/provider line from current runtime state."""
-        self.update(render_status_info(self._state))
+        text = render_status_info(self._state)
+        key = _rich_text_key(text)
+        if key == self._last_key:
+            return
+        self._last_key = key
+        self.update(text)
 
 
 class StatusBar(Static):
@@ -89,6 +126,7 @@ class StatusBar(Static):
         self._cwd = cwd
         self._git = GitInfo()
         self._git_at = 0.0
+        self._last_key: tuple[str, tuple[tuple[int, int, str], ...]] | None = None
 
     def on_mount(self) -> None:
         self.call_after_refresh(self.refresh_status)
@@ -99,14 +137,17 @@ class StatusBar(Static):
         if now - self._git_at >= self.GIT_TTL:
             self._git = read_git(self._cwd)
             self._git_at = now
-        self.update(
-            render_status(
-                self._state,
-                cwd=self._cwd,
-                git=self._git,
-                width=self.content_size.width,
-            )
+        text = render_status(
+            self._state,
+            cwd=self._cwd,
+            git=self._git,
+            width=self.content_size.width,
         )
+        key = _rich_text_key(text)
+        if key == self._last_key:
+            return
+        self._last_key = key
+        self.update(text)
 
     def on_resize(self, _event: Resize) -> None:
         self.refresh_status()

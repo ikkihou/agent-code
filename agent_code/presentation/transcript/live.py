@@ -104,7 +104,13 @@ class LiveArea:
             spinner = SPINNER_FRAMES[self.spinner_frame % len(SPINNER_FRAMES)]
             elapsed = format_elapsed(int(now - self.turn_started_at))
             activity = self.active_tool if self.active_tool else "thinking"
-            lines.append(("class:spinner", f"{spinner} {activity} · {elapsed}  esc to interrupt"))
+            # Keep the spinner on one row: an over-long line would wrap and change the
+            # Live panel's auto height whenever the activity name or elapsed width changes.
+            spinner_line = fit_width(
+                f"{spinner} {activity} · {elapsed}  esc to interrupt",
+                columns,
+            )
+            lines.append(("class:spinner", spinner_line))
         for preview_line in self.pending_preview:
             lines.append(("class:preview", fit_width(preview_line, columns)))
         for steer_text in self.steering_prompts:

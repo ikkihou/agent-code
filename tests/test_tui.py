@@ -2276,6 +2276,34 @@ def test_format_tool_detail_highlights_bash_and_dict_arguments() -> None:
     assert any(PALETTE.error in s for s in err_styles)
 
 
+def test_live_panel_skips_identical_frames_and_relayouts_only_on_height_change() -> None:
+    """Spinner ticks redraw changed rows without forcing a layout pass every 120ms."""
+    from rich.text import Text
+    from textual.visual import VisualType
+
+    from agent_code.coding_agent.modes.interactive.chrome.panels import LivePanel
+
+    class _RecordingLivePanel(LivePanel):
+        def __init__(self) -> None:
+            super().__init__()
+            self.layout_flags: list[bool] = []
+
+        def update(self, content: VisualType = "", *, layout: bool = True) -> None:
+            self.layout_flags.append(layout)
+
+    panel = _RecordingLivePanel()
+    first = Text("⠋ thinking · 1s")
+    panel.show(first)
+    panel.show(Text("⠋ thinking · 1s"))  # identical frame from a streaming batch
+    assert panel.layout_flags == [True]
+
+    panel.show(Text("⠙ thinking · 1s"))  # new spinner frame, same single row
+    assert panel.layout_flags == [True, False]
+
+    panel.show(Text("⠙ thinking · 1s\n⏸ diff a.py"))  # height grew
+    assert panel.layout_flags == [True, False, True]
+
+
 def test_render_live_styles_spinner_segments_and_approval_headers() -> None:
     """Spinner lines separate activity, elapsed time, and interrupt hint styles."""
     from agent_code.coding_agent.modes.interactive.theme import PALETTE

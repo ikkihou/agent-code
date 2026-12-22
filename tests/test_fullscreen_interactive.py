@@ -567,6 +567,25 @@ def test_tool_fold_formatting() -> None:
     assert elided == "✓ 9 tools: t0, t1, t2, t3, t4, t5, …"
 
 
+def test_live_area_clips_spinner_line_to_the_live_width() -> None:
+    """An over-long spinner row is clipped instead of wrapping and height-jittering the Live area."""
+    live = LiveArea()
+    live.turn_active = True
+    live.turn_started_at = 0.0
+    live.active_tool = "a_very_long_tool_name_with_extra_words"
+
+    for now in (0.0, 12.0, 75.0, 600.0):
+        fragments = live.formatted(columns=20, now=now)
+        assert len(fragments) == 2  # gap row + single spinner row
+        spinner_line = fragments[1][1]
+        assert cell_len(spinner_line) <= 20
+        assert "\n" not in spinner_line
+
+    # Changing back to a short activity name doesn't change the number of rows either.
+    live.active_tool = None
+    assert len(live.formatted(columns=20, now=0.0)) == 2
+
+
 def test_live_area_formatted_renders_gap_spinner_tool_and_preview() -> None:
     """The Live window starts with one blank gap line, then the spinner."""
     live = LiveArea()
