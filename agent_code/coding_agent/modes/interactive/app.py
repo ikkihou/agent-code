@@ -14,9 +14,10 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import OptionList
 
-from ....presentation import OutputChunk, WireEvent
-from ...core.agent_session import (
+from agent_code.coding_agent import (
     AgentSession,
+    CompletionSource,
+    Session,
     SessionEvent,
     SessionExitRequested,
     SessionPickRequested,
@@ -24,9 +25,9 @@ from ...core.agent_session import (
     SessionSwitched,
     WireBatch,
 )
-from ...core.session_manager import Session
+from agent_code.presentation import OutputChunk, WireEvent
+
 from .chrome.panels import LivePanel, QuestionLine, StatusBar, StatusInfo
-from .input.completer import CompletionSource
 from .input.completion_menu import CompletionController
 from .input.key_router import PromptKeyRouter
 from .input.paste import PasteCache

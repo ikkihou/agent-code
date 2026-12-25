@@ -8,8 +8,16 @@ from pathlib import Path
 from rich.console import Console
 from rich.markup import escape
 
-from ...llm import create_provider
-from ...presentation import (
+from agent_code.coding_agent import (
+    Session,
+    SlashContext,
+    SlashRegistry,
+    default_slash_registry,
+    dispatch_slash,
+    format_sessions_table,
+)
+from agent_code.coding_agent.bootstrap import create_runtime, turn_runner
+from agent_code.presentation import (
     CommandPreview,
     ContextCompacted,
     DiffPreview,
@@ -30,23 +38,6 @@ from ...presentation import (
     render_diff,
     render_user_prompt,
 )
-from ..core.agent import run_agent
-from ..core.compaction import ContextBudget, resolve_window
-from ..core.scheduler import CronScheduler
-from ..core.session_manager import (
-    Session,
-    bind_session_preferences,
-    format_sessions_table,
-)
-from ..core.slash import (
-    SlashContext,
-    SlashRegistry,
-    default_slash_registry,
-    dispatch_slash,
-)
-from ..core.state import RuntimeState
-from ..core.system_prompt import build_system_prompt
-from ..core.tools import default_tools
 
 console = Console()
 
@@ -120,8 +111,6 @@ async def _run_once(
     permission_mode: str,
     *,
     session: Session | None = None,
-    system_prompt: str | None = None,
-    scheduler: CronScheduler | None = None,
     context_window: int = 0,
 ) -> None:
     """Execute a single prompt turn in the terminal and exit."""
@@ -129,33 +118,24 @@ async def _run_once(
     if session is not None:
         suffix = " (resumed)" if session.resumed else ""
         console.print(f"[dim]session: {session.session_id}{suffix}[/dim]")
-    provider = create_provider(provider_name, model, base_url)
-    budget = ContextBudget(resolve_window(provider_name, override=context_window))
-    state = RuntimeState(
-        permission_mode=permission_mode,
-        model=model,
+    runtime = create_runtime(
+        cwd,
         provider=provider_name,
-        scheduler=scheduler,
-        context_budget=budget,
+        model=model,
+        permission_mode=permission_mode,
+        base_url=base_url,
+        session=session,
+        context_window=context_window,
+        reset_budget=False,
     )
-    wire = _create_console_wire(session.append_transcript if session is not None else None)
+    wire = _create_console_wire(
+        runtime.session.append_transcript if session is not None else None
+    )
     if session is not None:
-        bind_session_preferences(state, session)
-        session.append_transcript(render_user_prompt(prompt))
+        runtime.session.append_transcript(render_user_prompt(prompt))
     wire.send(TurnStarted())
     try:
-        await run_agent(
-            prompt,
-            provider,
-            default_tools(),
-            state=state,
-            max_steps=max_steps,
-            cwd=cwd,
-            session=session,
-            system_prompt=system_prompt,
-            wire=wire,
-            budget=budget,
-        )
+        await turn_runner(runtime, max_steps=max_steps)(prompt, wire)
     finally:
         wire.send(TurnEnded())
 
@@ -173,9 +153,7 @@ async def run_print_mode(
     context_window: int = 0,
 ) -> None:
     """Execute one user input line in one-shot mode (slash command or agent turn)."""
-    scheduler = CronScheduler(cwd)
     slash_registry: SlashRegistry = default_slash_registry()
-    system_prompt = build_system_prompt(cwd)
     slash_result = dispatch_slash(
         line,
         SlashContext(
@@ -216,7 +194,5 @@ async def run_print_mode(
         max_steps,
         permission_mode,
         session=active_session,
-        system_prompt=system_prompt,
-        scheduler=scheduler,
         context_window=context_window,
     )

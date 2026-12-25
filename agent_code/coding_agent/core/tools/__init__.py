@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ....agent import ToolFunc, ToolList, ToolRegistry, ToolUpdateCallback
+from agent_code.agent import ToolFunc, ToolList, ToolRegistry, ToolUpdateCallback
+
 from .context import ToolContext
 from .registry import default_tools
 from .tool import Tool

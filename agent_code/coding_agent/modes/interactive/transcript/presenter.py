@@ -5,7 +5,8 @@ from __future__ import annotations
 from textual.widget import Widget
 from textual.widgets import Collapsible
 
-from .....presentation import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
+from agent_code.presentation import OutputChunk, ThinkingItem, ToolCallItem, TranscriptItem
+
 from .block_log import BlockLog
 from .blocks import ExplorationBlock, StepBlock, TextBlock, ThinkingBlock, ToolCallBlock
 

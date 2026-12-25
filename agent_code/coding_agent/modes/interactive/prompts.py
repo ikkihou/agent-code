@@ -8,8 +8,8 @@ from typing import Any
 
 from rich.text import Text
 
-from ....presentation import OutputChunk, Span, cap_preview_lines
-from ...core.state import PromptRequest
+from agent_code.coding_agent import PromptRequest
+from agent_code.presentation import OutputChunk, Span, cap_preview_lines
 
 
 @dataclass(frozen=True)

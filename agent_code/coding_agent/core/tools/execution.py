@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from ....agent import (
+from agent_code.agent import (
     AfterToolCallContext,
     AfterToolCallFn,
     AfterToolCallResult,
@@ -20,10 +20,10 @@ from ....agent import (
     partition_tool_calls,
     run_tool_call,
 )
-from ....agent import (
+from agent_code.agent import (
     Tool as BaseTool,
 )
-from ....llm import (
+from agent_code.llm import (
     CancellationSignal,
     ToolCall,
     ToolResult,
@@ -31,7 +31,7 @@ from ....llm import (
     tool_result_message,
     tool_use_blocks,
 )
-from ....presentation import (
+from agent_code.presentation import (
     CommandPreview,
     DiffPreview,
     Line,
@@ -40,6 +40,7 @@ from ....presentation import (
     Wire,
     render_diff,
 )
+
 from ..approval import (
     confirm_command,
     confirm_edit,

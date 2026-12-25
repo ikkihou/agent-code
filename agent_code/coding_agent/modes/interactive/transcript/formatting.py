@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from rich.text import Text
 
-from .....presentation import (
+from agent_code.presentation import (
     ThinkingItem,
     ToolCallItem,
     diff_line_style,

@@ -7,7 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ...presentation import Span
+from agent_code.presentation import Span
+
 from .compaction import DEFAULT_COMPACT_THRESHOLD, ratio_bar, resolve_window
 from .state import PERMISSION_MODES, RuntimeState
 
@@ -131,7 +132,7 @@ def _cmd_models(args: list[str], ctx: SlashContext) -> SlashResult:
     the next turn builds the new provider from configuration. Cross-provider
     continuation is cleaned by the transform layer.
     """
-    from ...llm import load_settings
+    from agent_code.llm import load_settings
 
     configs = load_settings().providers
 

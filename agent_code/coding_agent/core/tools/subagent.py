@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ....llm import ToolResult
+from agent_code.llm import ToolResult
+
 from ..filesystem import truncate_output
 from ..subagent_defs import SubagentRequest, SubagentResult
 from .context import ToolContext

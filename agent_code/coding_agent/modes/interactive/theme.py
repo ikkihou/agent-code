@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from textual.theme import Theme
 
-from ....presentation import PALETTE, Palette
+from agent_code.presentation import PALETTE, Palette
 
 __all__ = ["AGENT_THEME", "PALETTE", "THEME_NAME", "Palette"]
 

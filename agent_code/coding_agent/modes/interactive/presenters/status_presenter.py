@@ -8,7 +8,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from ....core.state import RuntimeState
+from agent_code.coding_agent import RuntimeState
+
 from ..chrome.panels import StatusBar, StatusInfo
 from ..chrome.status import ContextView, GitInfo, StatusInfoView, StatusView
 

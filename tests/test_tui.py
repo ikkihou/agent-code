@@ -18,7 +18,13 @@ from textual.geometry import Offset
 from textual.selection import Selection
 from textual.widgets import Collapsible, OptionList, Static
 
-from agent_code.coding_agent import AgentSession, RuntimeState, SlashContext, default_slash_registry
+from agent_code.coding_agent import (
+    AgentSession,
+    CompletionSource,
+    RuntimeState,
+    SlashContext,
+    default_slash_registry,
+)
 from agent_code.coding_agent.modes.interactive.app import AgentApp
 from agent_code.coding_agent.modes.interactive.chrome.status import (
     ContextView,
@@ -27,7 +33,6 @@ from agent_code.coding_agent.modes.interactive.chrome.status import (
     render_status,
     render_status_info,
 )
-from agent_code.coding_agent.modes.interactive.input.completer import CompletionSource
 from agent_code.coding_agent.modes.interactive.input.prompt import PromptInput
 from agent_code.coding_agent.modes.interactive.layout import BLOCK_GUTTER
 from agent_code.coding_agent.modes.interactive.transcript.block_log import BlockLog

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from ..llm import (
+from agent_code.llm import (
     CancellationSignal,
     TokenUsage,
     ToolArgumentError,
@@ -20,6 +20,7 @@ from ..llm import (
     tool_result_message,
     validate_tool_arguments,
 )
+
 from .events import (
     AgentEventSink,
     MessageEnd,

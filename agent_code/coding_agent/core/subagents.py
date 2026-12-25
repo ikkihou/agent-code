@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ...agent import (
+from agent_code.agent import (
     AgentContext,
     AgentEvent,
     AgentLoopConfig,
@@ -20,7 +20,7 @@ from ...agent import (
     ToolRegistry,
     run_agent_loop,
 )
-from ...llm import (
+from agent_code.llm import (
     CancellationSignal,
     ModelProvider,
     ToolCall,
@@ -31,7 +31,8 @@ from ...llm import (
     tool_use_blocks,
     user_message,
 )
-from ...presentation import Wire
+from agent_code.presentation import Wire
+
 from .compaction import ContextBudget, compact_to_budget, resolve_window
 from .filesystem import ReadFileState
 from .provider_stream import provider_stream

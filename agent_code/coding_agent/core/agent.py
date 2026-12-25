@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from ...agent import (
+from agent_code.agent import (
     AgentContext,
     AgentEvent,
     AgentLoopConfig,
@@ -25,7 +25,7 @@ from ...agent import (
     ToolRegistry,
     run_agent_loop,
 )
-from ...llm import (
+from agent_code.llm import (
     ANTHROPIC_CONSTRAINTS,
     CancellationSignal,
     ModelProvider,
@@ -44,7 +44,7 @@ from ...llm import (
     transform_messages,
     user_message,
 )
-from ...presentation import (
+from agent_code.presentation import (
     ContextCompacted,
     Line,
     LineKind,
@@ -56,6 +56,7 @@ from ...presentation import (
     ToolCallStarted,
     Wire,
 )
+
 from .compaction import ContextBudget, compact_to_budget, resolve_window
 from .filesystem import SkipPolicy, load_gitignore
 from .hooks import run_event_hooks

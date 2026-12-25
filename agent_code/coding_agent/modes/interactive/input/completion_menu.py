@@ -9,8 +9,8 @@ from rich.text import Text
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
-from .....presentation import style
-from .completer import CompletionSource, Suggestion
+from agent_code.coding_agent import CompletionSource, Suggestion
+from agent_code.presentation import style
 
 if TYPE_CHECKING:
     from .prompt import PromptInput

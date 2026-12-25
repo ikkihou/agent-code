@@ -26,6 +26,13 @@ from .core.compaction import (
     ratio_bar,
     resolve_window,
 )
+from .core.completion import (
+    CompletionSource,
+    FileMentionCompleter,
+    SlashCompleter,
+    Suggestion,
+)
+from .core.filesystem import SkipPolicy, load_gitignore, should_skip
 from .core.memory import (
     INDEX_FILE,
     INDEX_MAX_BYTES,
@@ -46,6 +53,7 @@ from .core.session_manager import (
     format_sessions_table,
     list_sessions,
 )
+from .core.session_picker import SessionChoice, SessionPickerData, load_session_picker_data
 from .core.slash import (
     SlashCommand,
     SlashContext,
@@ -89,6 +97,7 @@ __all__ = [
     "AgentSession",
     "BUILTIN_SUBAGENTS",
     "BudgetSnapshot",
+    "CompletionSource",
     "ContextBudget",
     "CronJob",
     "CronScheduler",
@@ -97,6 +106,7 @@ __all__ = [
     "DEFAULT_SUBAGENT_MAX_STEPS",
     "DEFAULT_TARGET_RATIO",
     "FALLBACK_WINDOW",
+    "FileMentionCompleter",
     "INDEX_FILE",
     "INDEX_MAX_BYTES",
     "INDEX_MAX_LINES",
@@ -111,14 +121,18 @@ __all__ = [
     "QueuedPrompt",
     "RuntimeState",
     "Session",
+    "SessionChoice",
     "SessionEvent",
     "SessionExitRequested",
     "SessionListener",
     "SessionPickRequested",
+    "SessionPickerData",
     "SessionStateChanged",
     "SessionSummary",
     "SessionSwitched",
+    "SkipPolicy",
     "SlashCommand",
+    "SlashCompleter",
     "SlashContext",
     "SlashHandler",
     "SlashRegistry",
@@ -128,6 +142,7 @@ __all__ = [
     "SubagentRequest",
     "SubagentResult",
     "SubagentRunner",
+    "Suggestion",
     "TodoItem",
     "Tool",
     "ToolContext",
@@ -147,9 +162,12 @@ __all__ = [
     "is_safe_boundary",
     "list_sessions",
     "load_agent_md",
+    "load_gitignore",
     "load_index",
+    "load_session_picker_data",
     "load_subagent_definitions",
     "ratio_bar",
     "resolve_window",
     "run_agent",
+    "should_skip",
 ]

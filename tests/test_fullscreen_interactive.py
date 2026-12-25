@@ -16,12 +16,12 @@ from rich.cells import cell_len
 
 from agent_code.coding_agent import (
     RuntimeState,
+    SlashCompleter,
     SlashContext,
     ToolRegistry,
     dispatch_slash,
     run_agent,
 )
-from agent_code.coding_agent.modes.interactive.input.completer import SlashCompleter
 from agent_code.coding_agent.modes.interactive.prompts import (
     build_prompt_options,
     format_prompt_preview,

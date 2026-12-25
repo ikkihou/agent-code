@@ -15,7 +15,7 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
-from ...presentation import (
+from agent_code.presentation import (
     OutputChunk,
     Span,
     ThinkingItem,
@@ -23,6 +23,7 @@ from ...presentation import (
     TranscriptItem,
     render_user_prompt,
 )
+
 from .state import RuntimeState
 
 PREFERENCES_KIND = "session_preferences"

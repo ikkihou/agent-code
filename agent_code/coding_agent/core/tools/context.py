@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ....agent import ToolContext as BaseToolContext
+from agent_code.agent import ToolContext as BaseToolContext
+
 from ..filesystem import ReadFileState, SkipPolicy
 from ..state import RuntimeState
 from ..subagent_defs import SubagentRunner

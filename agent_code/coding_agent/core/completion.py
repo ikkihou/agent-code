@@ -8,9 +8,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from ....core.filesystem import SkipPolicy, load_gitignore, should_skip
-from ....core.session_manager import SessionSummary, format_session_label, list_sessions
-from ....core.slash import SlashRegistry, default_slash_registry
+from .filesystem import SkipPolicy, load_gitignore, should_skip
+from .session_manager import SessionSummary, format_session_label, list_sessions
+from .slash import SlashRegistry, default_slash_registry
 
 _FILE_SCAN_TTL = 1.0
 _SESSION_LIST_TTL = 2.0

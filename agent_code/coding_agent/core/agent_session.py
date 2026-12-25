@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ...llm import estimate_messages_tokens
-from ...presentation import (
+from agent_code.llm import estimate_messages_tokens
+from agent_code.presentation import (
     Line,
     LineKind,
     OutputChunk,
@@ -22,6 +22,7 @@ from ...presentation import (
     Wire,
     WireEvent,
 )
+
 from .session_manager import Session
 from .slash import SlashContext, SlashRegistry, dispatch_slash
 from .state import PERMISSION_MODES, QueuedPrompt, RuntimeState

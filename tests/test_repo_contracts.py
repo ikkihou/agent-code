@@ -302,6 +302,45 @@ def test_cross_package_imports_use_public_interfaces_only() -> None:
                 )
 
 
+def test_relative_imports_stay_within_top_level_package_and_shallow() -> None:
+    """Relative imports never cross a top-level package and stay at most two levels deep."""
+    for path in _python_files(PACKAGE_ROOT):
+        rel = path.relative_to(PACKAGE_ROOT).parts
+        if len(rel) == 1:
+            continue  # root CLI entrypoints are composition roots
+        current_package = rel[0]
+        package = _package_name(path).split(".")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.ImportFrom) or not node.level:
+                continue
+            assert node.level <= 2, (
+                f"{path.relative_to(REPO_ROOT)} uses a {node.level}-dot relative import; "
+                "import from a public interface instead"
+            )
+            keep = len(package) - (node.level - 1)
+            base = package[:keep]
+            module = ".".join([*base, node.module]) if node.module else ".".join(base)
+            assert module == f"agent_code.{current_package}" or module.startswith(
+                f"agent_code.{current_package}."
+            ), (
+                f"{path.relative_to(REPO_ROOT)} relatively imports {module}; "
+                "cross-package imports must use absolute public interfaces"
+            )
+
+
+def test_modes_depend_on_product_facade_or_bootstrap_not_core_internals() -> None:
+    """Frontend modes never reach into coding_agent.core internals."""
+    for path in _python_files(PACKAGE_ROOT / "coding_agent" / "modes"):
+        imports = _resolved_imports(path)
+        offenders = sorted(
+            name
+            for name in imports
+            if name == "agent_code.coding_agent.core"
+            or name.startswith("agent_code.coding_agent.core.")
+        )
+        assert offenders == [], f"{path.relative_to(REPO_ROOT)} imports {offenders}"
+
+
 def test_layer_dependency_direction() -> None:
     """llm -> agent -> presentation -> coding_agent is one-way; leaves stay independent."""
     allowed_layers: dict[str, tuple[str, ...]] = {
@@ -466,7 +505,7 @@ def test_ui_is_split_into_subpackages() -> None:
 
 
 def test_interactive_view_packages_never_touch_core_state_or_other_views() -> None:
-    """Views consume pure view-models and never couple to sibling view packages."""
+    """Views consume pure view-models and public facade types, never core internals or siblings."""
     interactive = PACKAGE_ROOT / "coding_agent" / "modes" / "interactive"
     view_packages = ("chrome", "input", "modals", "transcript")
     internal_prefix = "agent_code.coding_agent.modes.interactive."
@@ -476,8 +515,8 @@ def test_interactive_view_packages_never_touch_core_state_or_other_views() -> No
             symbols = _resolved_imported_symbols(path)
             for name in imports | symbols:
                 assert not (
-                    name == "agent_code.coding_agent.core.state"
-                    or name.startswith("agent_code.coding_agent.core.state.")
+                    name == "agent_code.coding_agent.core"
+                    or name.startswith("agent_code.coding_agent.core.")
                 ), (path, name)
             for imported in imports | symbols:
                 if not imported.startswith(internal_prefix):
@@ -618,9 +657,23 @@ def test_three_layer_ui_session_loop_decoupling() -> None:
     app_imports = _resolved_imports(
         PACKAGE_ROOT / "coding_agent" / "modes" / "interactive" / "app.py"
     )
-    assert "agent_code.coding_agent.core.agent_session" in app_imports
-    assert "agent_code.coding_agent.core.agent" not in app_imports
+    assert "agent_code.coding_agent" in app_imports
+    assert not any(
+        name == "agent_code.coding_agent.core"
+        or name.startswith("agent_code.coding_agent.core.")
+        for name in app_imports
+    ), app_imports
     assert "agent_code.agent" not in app_imports
+
+    mode_imports = _resolved_imports(
+        PACKAGE_ROOT / "coding_agent" / "modes" / "interactive" / "mode.py"
+    )
+    assert "agent_code.coding_agent.bootstrap" in mode_imports
+    assert not any(
+        name == "agent_code.coding_agent.core"
+        or name.startswith("agent_code.coding_agent.core.")
+        for name in mode_imports
+    ), mode_imports
 
     # 2. AgentSession and Session persistence are headless: zero Textual / UI mode imports.
     for filename in (

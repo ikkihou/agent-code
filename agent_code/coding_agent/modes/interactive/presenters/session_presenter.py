@@ -6,7 +6,8 @@ from copy import copy
 
 from rich.text import Text
 
-from .....presentation import (
+from agent_code.coding_agent import AgentSession, SessionSwitched
+from agent_code.presentation import (
     LiveArea,
     OutputChunk,
     TranscriptItem,
@@ -14,7 +15,7 @@ from .....presentation import (
     WireEvent,
     render_live,
 )
-from ....core.agent_session import AgentSession, SessionSwitched
+
 from ..transcript.block_log import BlockLog
 from ..transcript.presenter import TranscriptView
 

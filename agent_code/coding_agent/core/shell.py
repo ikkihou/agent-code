@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ...llm import CancellationSignal
+from agent_code.llm import CancellationSignal
+
 from .filesystem import truncate_output
 
 MINIMAL_ENV: dict[str, str] = {

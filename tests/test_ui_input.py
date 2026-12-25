@@ -9,10 +9,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_code.coding_agent import default_slash_registry
-from agent_code.coding_agent.modes.interactive.input.completer import (
+from agent_code.coding_agent import (
     CompletionSource,
     FileMentionCompleter,
+    default_slash_registry,
 )
 from agent_code.coding_agent.modes.interactive.input.history import PromptHistory
 from agent_code.coding_agent.modes.interactive.input.paste import (

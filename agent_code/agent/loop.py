@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ..llm import (
+from agent_code.llm import (
     CancellationSignal,
     ModelRequestAborted,
     ModelResponse,
@@ -21,6 +21,7 @@ from ..llm import (
     set_provenance,
     tool_use_blocks,
 )
+
 from .events import (
     AgentEnd,
     AgentEventSink,

@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ....agent import Tool as BaseTool
-from ....llm import ToolResult
+from agent_code.agent import Tool as BaseTool
+from agent_code.llm import ToolResult
 
 
 @dataclass

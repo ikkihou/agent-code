@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from .....llm import ABORT_POLL_S
-from ....core.state import PromptRequest, RuntimeState
+from agent_code.coding_agent import PromptRequest, RuntimeState
+from agent_code.llm import ABORT_POLL_S
+
 from ..modals.modal_host import PromptModalHost
 from ..prompts import (
     format_prompt_answer,

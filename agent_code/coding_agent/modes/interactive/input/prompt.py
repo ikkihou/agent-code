@@ -13,7 +13,8 @@ from textual.timer import Timer
 from textual.widgets import TextArea
 from textual.widgets.text_area import TextAreaTheme
 
-from .....presentation import style
+from agent_code.presentation import style
+
 from ..modes import permission_mode_view
 from .history import PromptHistory
 from .key_router import PromptKeyRouter

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rich.text import Text
 
-from .....presentation import (
+from agent_code.presentation import (
     StyleAndText,
     clip_fragments,
     display_path,
@@ -16,6 +16,7 @@ from .....presentation import (
     style,
     visible_width,
 )
+
 from ..modes import permission_mode_view
 
 _STATUS_COLORS: dict[str, str] = {

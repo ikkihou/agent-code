@@ -7,7 +7,7 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ....llm import TokenUsage
+from agent_code.llm import TokenUsage
 
 DEFAULT_COMPACT_THRESHOLD = 0.80
 DEFAULT_TARGET_RATIO = 0.55
@@ -152,7 +152,7 @@ def resolve_window(
 
     # The provider's settings.json entry carries its window size when declared.
     try:
-        from ....llm import get_provider
+        from agent_code.llm import get_provider
     except ImportError:  # pragma: no cover - circular-import guard in odd init orders
         return PROVIDER_WINDOWS.get(provider, FALLBACK_WINDOW)
 

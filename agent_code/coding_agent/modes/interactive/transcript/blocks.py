@@ -10,7 +10,7 @@ from textual.widget import Widget
 from textual.widgets import Collapsible, Static
 from textual.widgets._collapsible import CollapsibleTitle
 
-from .....presentation import (
+from agent_code.presentation import (
     OutputChunk,
     ThinkingItem,
     ToolCallItem,
@@ -18,6 +18,7 @@ from .....presentation import (
     format_tool_call,
     style,
 )
+
 from .formatting import (
     StepMetrics,
     duration_label,

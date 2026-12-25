@@ -12,7 +12,8 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 import html2text
 import httpx
 
-from ....llm import CancellationSignal
+from agent_code.llm import CancellationSignal
+
 from ..filesystem import truncate_output
 from .context import ToolContext
 from .tool import Tool
